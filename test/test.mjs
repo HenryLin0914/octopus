@@ -466,6 +466,23 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   ok(x && !x.status && x.remain === 10, '取消點名後退回堂數，學生仍在名單上');
   await call('boss', 'a.mark', { sessionId: ss, studentId: sid, status: '取消', remove: true });
   ok(!(await row()), '從這堂移除後不再列出');
+  { const c2 = (await call('boss', 'a.courseSave', { name: '限定卡臨時課', weekdays: [1, 2, 3, 4, 5, 6, 0], start: '05:40', end: '05:55', teacher: 'T' })).data.id;
+    const day2 = (await call('boss', 'a.meta')).data.today, s2 = (await call('boss', 'a.week', { start: day2, days: 7 })).data.sessions.find(x => x.courseId === c2).sessionId;
+    const kid = (await call('boss', 'a.studentSave', { name: '只有別門卡' })).data.id; await call('boss', 'a.topup', { studentId: kid, planId: 'P02', price: 100, courses: [c] });
+    let ro = (await call('boss', 'a.roster', { sessionId: s2 })).data.list;
+    r = await call('boss', 'a.mark', { sessionId: s2, studentId: kid, status: '出席' });
+    ok(r.data.deduct === 0, '卡片不涵蓋這門課，預設不扣');
+    ro = (await call('boss', 'a.roster', { sessionId: s2 })).data.list.find(x => x.id === kid);
+    ok(!ro.cards.length && ro.oc.length === 1, '點名單列出可以指定扣的其他卡');
+    r = await call('boss', 'a.attCard', { sessionId: s2, studentId: kid, cardId: ro.oc[0].id, anyCard: true });
+    ro = (await call('boss', 'a.roster', { sessionId: s2 })).data.list.find(x => x.id === kid);
+    ok(r.ok && ro.deduct === 1 && !!ro.cardId, '管理員可指定扣不限課程的卡');
+    await call('boss', 'a.mark', { sessionId: s2, studentId: kid, status: '取消' });
+    r = await call('boss', 'a.mark', { sessionId: s2, studentId: kid, status: '出席', cardId: ro.cardId, anyCard: true });
+    ok(r.data.deduct === 1, '選卡並記為出席一次完成');
+    r = await call('teacher', 'a.mark', { sessionId: s2, studentId: kid, status: '取消' }); await call('teacher', 'a.mark', { sessionId: s2, studentId: kid, status: '出席', cardId: ro.cardId, anyCard: true });
+    ok((await call('boss', 'a.roster', { sessionId: s2 })).data.list.find(x => x.id === kid).deduct === 0, '老師不能指定扣不適用的卡');
+    await call('boss', 'a.courseSave', { id: c2, name: '限定卡臨時課', weekdays: [1], start: '05:40', end: '05:55', status: '停開' }); }
   await call('boss', 'a.markMany', { sessionId: ss, studentIds: [sid] });
   ok((await row()).status === '出席', '移除後可以再加回來');
   await call('boss', 'a.courseSave', { id: c, name: '取消留名測試', weekdays: [1], start: '05:00', end: '05:30', status: '停開' });

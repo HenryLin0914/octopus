@@ -252,7 +252,9 @@ export function createApp(opts = {}) {
   /** 可用的上課卡，先到期的排前面；給 courseId 時只留適用這門課的 */
   const validCards = (sid, courseId) => all("SELECT c.* FROM cards c JOIN card_students cs ON cs.card_id=c.id WHERE cs.student_id=? AND c.status='啟用' AND c.remain>0 AND (c.expire='' OR c.expire>=?) ORDER BY CASE WHEN c.courses<>'' THEN 0 ELSE 1 END, CASE WHEN (SELECT COUNT(*) FROM card_students x WHERE x.card_id=c.id)>1 THEN 1 ELSE 0 END, CASE WHEN c.expire='' THEN '9999' ELSE c.expire END, c.bought, c.id", sid, today()).filter(c => cardFits(c, courseId)); // 扣卡順序：限定課程的卡 → 自己專用的卡 → 家人共用的卡；同類先扣快到期的
   const totalRemain = (sid, courseId) => validCards(sid, courseId).reduce((n, c) => n + c.remain, 0);
-  const pickCard = (sid, need, courseId, preferId) => { const list = validCards(sid, courseId).filter(c => c.remain >= need); return (preferId && list.find(c => c.id === preferId)) || list[0] || null; };
+  /** any＝管理員指定扣某張卡，不限這門課（例如臨時來上課、卡片沒有涵蓋這門課） */
+  const pickCard = (sid, need, courseId, preferId, any) => { if (preferId && any) { const c = validCards(sid).find(k => k.id === preferId && k.remain >= need); if (c) return c; }
+    const list = validCards(sid, courseId).filter(c => c.remain >= need); return (preferId && list.find(c => c.id === preferId)) || list[0] || null; };
   /** 最吃緊的堂數：有限定課程的卡時，看學生每門固定課各自還能上幾堂，回傳最少的那門 */
   const tightest = sid => { const vc = validCards(sid), total = vc.reduce((n, c) => n + c.remain, 0); let best = { remain: total, course: '' };
     if (vc.some(c => c.courses)) all("SELECT c.id,c.name FROM enrollments e JOIN courses c ON c.id=e.course_id WHERE e.student_id=? AND c.status='啟用'", sid).forEach(c => { const r = vc.filter(k => cardFits(k, c.id)).reduce((n, k) => n + k.remain, 0); if (r < best.remain) best = { remain: r, course: c.name }; });
@@ -273,7 +275,7 @@ export function createApp(opts = {}) {
   const qrToken = (sessionId, offset = 0) => crypto.createHmac('sha256', QR_SECRET).update(sessionId + '|' + (Math.floor(Date.now() / 1000 / cfgNum('QR更新秒數', 60)) + offset)).digest('hex').slice(0, 10);
 
   /* ---------- 出席與扣堂 ---------- */
-  function recordAttendance(sess, sid, status, method, operator, notify = true, preferCard = '') {
+  function recordAttendance(sess, sid, status, method, operator, notify = true, preferCard = '', anyCard = false) {
     const info = sessionInfo(sess);
     const old = activeRecord(sess.id, sid);
     if (old && old.status === status) return { dup: true, status, deduct: 0, remain: totalRemain(sid, info.courseId) };
@@ -286,7 +288,7 @@ export function createApp(opts = {}) {
     let deduct = 0, cardId = '', note = '';
     const need = shouldDeduct(status) ? info.deduct : 0;
     if (need > 0) {
-      const card = pickCard(sid, need, info.courseId, preferCard);
+      const card = pickCard(sid, need, info.courseId, preferCard, anyCard);
       if (card) { const left = card.remain - need; run('UPDATE cards SET remain=?, status=? WHERE id=?', left, left <= 0 ? '用完' : '啟用', card.id); deduct = need; cardId = card.id; }
       else note = totalRemain(sid, info.courseId) > 0 ? '單張上課卡剩餘堂數不足 ' + need + ' 堂，未扣堂' : totalRemain(sid) > 0 ? '沒有適用這門課的上課卡，未扣堂' : '無可用上課卡，未扣堂';
     }
@@ -869,7 +871,7 @@ export function createApp(opts = {}) {
       const list = ids.map(id => { const s = student(id), r = activeRecord(b.sessionId, id), m = get('SELECT s.date,s.start FROM makeups m JOIN sessions s ON s.id=m.session_id WHERE m.student_id=? AND m.from_session_id=?', id, b.sessionId);
         const fit = validCards(id, sess.course_id), used = r && r.card_id ? get('SELECT * FROM cards WHERE id=?', r.card_id) : null;
         return s && { id, name: s.name, status: r ? r.status : '', method: r ? r.method : '', note: r ? r.note : '', remain: fit.reduce((n, c) => n + c.remain, 0), other: totalRemain(id) - fit.reduce((n, c) => n + c.remain, 0),
-          deduct: r ? r.deduct : 0, cardId: r ? r.card_id : '', card: used ? cardLabel(used) : '', cards: fit.map(c => ({ id: c.id, label: cardLabel(c), remain: c.remain })), makeup: mk.includes(id), fixed: fixedN > ids.indexOf(id), makeupAt: m ? m.date.slice(5).replace('-', '/') + ' ' + m.start : '' }; }).filter(Boolean);
+          deduct: r ? r.deduct : 0, cardId: r ? r.card_id : '', card: used ? cardLabel(used) : '', cards: fit.map(c => ({ id: c.id, label: cardLabel(c), remain: c.remain })), oc: validCards(id).filter(c => !fit.some(f => f.id === c.id)).map(c => ({ id: c.id, label: cardLabel(c), remain: c.remain })), makeup: mk.includes(id), fixed: fixedN > ids.indexOf(id), makeupAt: m ? m.date.slice(5).replace('-', '/') + ' ' + m.start : '' }; }).filter(Boolean);
       const inf = sessionInfo(sess);
       return { info: inf, list, rules: { deduct: inf.deduct, leave: cfgOn('請假扣堂'), absent: cfgOn('缺席扣堂') } };
     },
@@ -878,7 +880,7 @@ export function createApp(opts = {}) {
       if (!sess) throw new Error('找不到場次');
       if (!student(b.studentId)) throw new Error('找不到學生');
       if (!['出席', '請假', '缺席', '取消'].includes(b.status)) throw new Error('狀態不正確');
-      const r = recordAttendance(sess, b.studentId, b.status, '後台', user.admin.name || user.name, true, str(b.cardId, 40));
+      const r = recordAttendance(sess, b.studentId, b.status, '後台', user.admin.name || user.name, true, str(b.cardId, 40), !!b.anyCard && user.admin.role === 'owner');
       if (b.remove && b.status === '取消') { // 從這堂移除（臨時加入的學生）：留下註記，點名單就不再列出
         const last = get('SELECT id,note FROM attendance WHERE session_id=? AND student_id=? ORDER BY time DESC, rowid DESC LIMIT 1', sess.id, b.studentId);
         if (last) run('UPDATE attendance SET note=? WHERE id=?', (last.note ? last.note + '；' : '') + '移出這堂', last.id);
@@ -892,8 +894,8 @@ export function createApp(opts = {}) {
       const info = sessionInfo(sess), need = shouldDeduct(r.status) ? info.deduct : 0;
       if (!need) throw new Error('這筆紀錄不需要扣堂');
       if (r.card_id === b.cardId) return { ok: true };
-      const card = validCards(b.studentId, info.courseId).find(c => c.id === b.cardId);
-      if (!card) throw new Error('這張卡不適用這門課，或已經不能使用');
+      const card = (b.anyCard ? validCards(b.studentId) : validCards(b.studentId, info.courseId)).find(c => c.id === b.cardId);
+      if (!card) throw new Error(b.anyCard ? '這張卡已經不能使用' : '這張卡不適用這門課，或已經不能使用');
       if (card.remain < need) throw new Error('這張卡的堂數不夠');
       if (r.deduct > 0 && r.card_id) run("UPDATE cards SET remain=remain+?, status=CASE WHEN status='用完' THEN '啟用' ELSE status END WHERE id=?", r.deduct, r.card_id);
       const left = card.remain - need; run('UPDATE cards SET remain=?, status=? WHERE id=?', left, left <= 0 ? '用完' : '啟用', card.id);
