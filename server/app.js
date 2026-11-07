@@ -60,7 +60,7 @@ const SETTINGS = {
   '請假推播': ['是', '家長線上請假後，回覆「已收到請假」', 'bool'],
   '請假通知管理員': ['是', '家長線上請假後通知管理員與老師', 'bool'],
   '諮詢通知管理員': ['是', '家長從課表按「諮詢」留言時，用 LINE 通知管理員', 'bool'],
-  '排課時上課卡跟著適用': ['是', '學生加入新課程時，若手上的上課卡都限定別門課，自動把新課程加進他現有的上課卡，點名時才扣得到', 'bool'],
+  '排課時上課卡跟著適用': ['是', '學生加入新課程時，若手上的上課卡都限定別門課，自動把新課程加進他現有的上課卡；移出課程時，也從他的上課卡移除這門課（共用的家人還在上這門課、或那是卡片唯一的課程時不移除）', 'bool'],
   '報名推播': ['是', '線上報名：通知管理員有新申請、通知家長審核結果', 'bool'],
   '租借推播': ['是', '教室租借：通知管理員有新預約／取消、通知租借人確認結果', 'bool'],
   '開放線上報名': ['是', '家長可在 LINE 課表對還沒參加的課程按「報名」', 'bool'],
@@ -260,6 +260,18 @@ export function createApp(opts = {}) {
     const list = validCards(sid).filter(c => c.courses && !c.courses.split(',').includes(courseId));
     list.forEach(c => run('UPDATE cards SET courses=? WHERE id=?', c.courses + ',' + courseId, c.id));
     return list.length;
+  };
+  /** 移出課程後：從學生的限定課程卡拿掉這門課。共用這張卡的其他人還在上這門課、或這是卡片唯一的課程（拿掉會變成全部課程通用）時不動 */
+  const cardsUnfollow = (sid, courseId) => {
+    if (!cfgOn('排課時上課卡跟著適用') || !courseId) return { removed: 0, kept: 0 };
+    let removed = 0, kept = 0;
+    all("SELECT c.* FROM cards c JOIN card_students cs ON cs.card_id=c.id WHERE cs.student_id=? AND c.status<>'停用' AND c.courses<>''", sid).forEach(c => {
+      const list = c.courses.split(','); if (!list.includes(courseId)) return;
+      const others = get("SELECT COUNT(*) n FROM card_students cs JOIN enrollments e ON e.student_id=cs.student_id AND e.course_id=? WHERE cs.card_id=? AND cs.student_id<>?", courseId, c.id, sid).n;
+      if (others || list.length === 1) { kept++; return; }
+      run('UPDATE cards SET courses=? WHERE id=?', list.filter(x => x !== courseId).join(','), c.id); removed++;
+    });
+    return { removed, kept };
   };
   const pickCard = (sid, need, courseId, preferId, any) => { if (preferId && any) { const c = validCards(sid).find(k => k.id === preferId && k.remain >= need); if (c) return c; }
     const list = validCards(sid, courseId).filter(c => c.remain >= need); return (preferId && list.find(c => c.id === preferId)) || list[0] || null; };
@@ -936,9 +948,9 @@ export function createApp(opts = {}) {
       if (!get('SELECT 1 x FROM courses WHERE id=?', b.courseId)) throw new Error('找不到課程');
       if (!Array.isArray(b.studentIds)) return { ids: all("SELECT e.student_id id FROM enrollments e JOIN students s ON s.id=e.student_id WHERE e.course_id=? AND s.status<>'停用'", b.courseId).map(r => r.id) };
       const want = [...new Set(b.studentIds.filter(student))], old = all('SELECT student_id id FROM enrollments WHERE course_id=?', b.courseId).map(r => r.id);
-      old.filter(id => !want.includes(id)).forEach(id => run('DELETE FROM enrollments WHERE course_id=? AND student_id=?', b.courseId, id));
+      let unlinked = 0; old.filter(id => !want.includes(id)).forEach(id => { run('DELETE FROM enrollments WHERE course_id=? AND student_id=?', b.courseId, id); unlinked += cardsUnfollow(id, b.courseId).removed; });
       let linked = 0; want.filter(id => !old.includes(id)).forEach(id => { run('INSERT INTO enrollments VALUES(?,?,?)', id, b.courseId, today()); linked += cardsFollow(id, b.courseId); });
-      return { ids: want, added: want.filter(id => !old.includes(id)).length, removed: old.filter(id => !want.includes(id)).length, cardsLinked: linked };
+      return { ids: want, added: want.filter(id => !old.includes(id)).length, removed: old.filter(id => !want.includes(id)).length, cardsLinked: linked, cardsUnlinked: unlinked };
     },
     'a.rent'(b) {
       const from = nd(b.from) || addDays(today(), -30);
@@ -1150,7 +1162,7 @@ export function createApp(opts = {}) {
       }
       const en = Array.isArray(b.courses) ? API['a.enroll']({ studentId: id, courseIds: b.courses }) : {};
       if (b.familyWith && student(b.familyWith)) linkFamily([id, b.familyWith]);
-      return { id, code: student(id).bind_code, cardsLinked: en.cardsLinked || 0 };
+      return { id, code: student(id).bind_code, cardsLinked: en.cardsLinked || 0, cardsUnlinked: en.cardsUnlinked || 0 };
     },
     /** 批次新增：b.rows = [{name, birthday, phone}] */
     'a.studentImport'(b) {
@@ -1162,8 +1174,9 @@ export function createApp(opts = {}) {
       const ids = (b.courseIds || []).filter(id => get('SELECT 1 x FROM courses WHERE id=?', id));
       const old = all('SELECT course_id id FROM enrollments WHERE student_id=?', b.studentId).map(r => r.id);
       run('DELETE FROM enrollments WHERE student_id=? AND course_id NOT IN (' + (ids.map(() => '?').join(',') || "''") + ')', b.studentId, ...ids); // 保留原本的加入日期
+      let unlinked = 0; old.filter(id => !ids.includes(id)).forEach(id => { unlinked += cardsUnfollow(b.studentId, id).removed; });
       let linked = 0; ids.filter(id => !old.includes(id)).forEach(id => { run('INSERT INTO enrollments VALUES(?,?,?)', b.studentId, id, today()); linked += cardsFollow(b.studentId, id); });
-      return { courses: ids, cardsLinked: linked };
+      return { courses: ids, cardsLinked: linked, cardsUnlinked: unlinked };
     },
     /** 單張卡：加入／移除一位共用的學生 */
     'a.cardShare'(b) {

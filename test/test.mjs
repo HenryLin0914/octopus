@@ -540,6 +540,17 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   r = await call('boss', 'a.studentSave', { id: sid, name: '換課生', courses: [cA, cB, cC] });
   cd = (await call('boss', 'a.student', { id: sid })).data.cards[0];
   ok(r.data.cardsLinked === 1 && cd.courses.split(',').includes(cC), '編輯學生排課時，上課卡也跟著適用');
+  r = await call('boss', 'a.studentSave', { id: sid, name: '換課生', courses: [cA, cB] });
+  cd = (await call('boss', 'a.student', { id: sid })).data.cards[0];
+  ok(r.data.cardsUnlinked === 1 && !cd.courses.split(',').includes(cC) && cd.courses.split(',').includes(cB), '取消排課時，上課卡也移除那門課');
+  { const sib = (await call('boss', 'a.studentSave', { name: '換課生弟弟', courses: [cB], familyWith: sid })).data.id;
+    await call('boss', 'a.cardShare', { cardId: cd.id, studentId: sib, on: true });
+    r = await call('boss', 'a.courseStudents', { courseId: cB, studentIds: [sib] });
+    ok(!r.data.cardsUnlinked && (await call('boss', 'a.student', { id: sid })).data.cards[0].courses.split(',').includes(cB), '共用的家人還在上這門課時，不從卡片移除');
+    await call('boss', 'a.courseStudents', { courseId: cB, studentIds: [] });
+    await call('boss', 'a.studentSave', { id: sid, name: '換課生', courses: [] });
+    ok((await call('boss', 'a.student', { id: sid })).data.cards[0].courses === cA, '卡片唯一的課程不會被拿掉（避免變成全部通用）');
+    await call('boss', 'a.studentSave', { id: sib, name: '換課生弟弟', status: '停用' }); }
   await call('boss', 'a.settingSave', { key: '排課時上課卡跟著適用', value: '否' });
   const cD = (await call('boss', 'a.courseSave', { name: '第四門課', weekdays: [4], start: '06:00', end: '06:30', teacher: 'T' })).data.id;
   r = await call('boss', 'a.courseStudents', { courseId: cD, studentIds: [sid] });

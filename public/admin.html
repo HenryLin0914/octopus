@@ -833,7 +833,7 @@ async function rosterDialog(courseId, name, done) {
   const cur = (await api('a.courseStudents', { courseId })).ids, list = A.students.filter(x => x.status !== '停用' || cur.includes(x.id));
   if (!list.length) return toast('請先到「學生」新增學生', true);
   const m = formDialog('學生名單｜' + name, [{ k: 'studentIds', label: '勾選固定上這門課的學生', type: 'checks', opts: list.map(x => [x.id, x.name]) }], { studentIds: cur },
-    async o => { const r = await api('a.courseStudents', { courseId, studentIds: o.studentIds }); A.students = await api('a.students'); toast(`名單共 ${r.ids.length} 位` + (r.added ? `，新增 ${r.added}` : '') + (r.removed ? `，移出 ${r.removed}` : '') + (r.cardsLinked ? `；${r.cardsLinked} 張上課卡已設為也適用這門課` : '')); if (done) await done(); else show(); },
+    async o => { const r = await api('a.courseStudents', { courseId, studentIds: o.studentIds }); A.students = await api('a.students'); toast(`名單共 ${r.ids.length} 位` + (r.added ? `，新增 ${r.added}` : '') + (r.removed ? `，移出 ${r.removed}` : '') + (r.cardsLinked ? `；${r.cardsLinked} 張上課卡已設為也適用這門課` : '') + (r.cardsUnlinked ? `；${r.cardsUnlinked} 張上課卡已移除這門課` : '')); if (done) await done(); else show(); },
     { saveText: '儲存名單', extra: '<p class="s">名單上的學生每堂課都會自動出現在點名單；家長在 LINE 課表只會看到孩子有排入的課，並可線上請假。移出名單不會刪除已經點過的出席紀錄。</p>' });
   const box = $('[data-f="studentIds"]', m), cnt = document.createElement('div');
   cnt.innerHTML = `<input placeholder="搜尋學生姓名" style="margin:6px 0 2px"><div class="s" data-n></div>`; box.insertBefore(cnt, $('.chk', box));
@@ -1042,7 +1042,7 @@ async function openStudent(id) {
       if (b.dataset.a === 'edit') { m.remove(); formDialog('編輯 ' + s.name, [...STU_F(), { k: 'status', label: '狀態', type: 'select', opts: [['在學', '在學'], ['停用', '停用（離開教室）']] }, { k: 'regen', label: '綁定碼', type: 'select', opts: [['', '維持不變'], ['1', '重新產生（舊的失效）']] }], { ...s, courses: d.courses },
         async o => { const dup = (o.name !== s.name || o.birthday !== (s.birthday || '')) ? dupStudents(o.name !== s.name ? o.name : '', o.birthday !== (s.birthday || '') ? o.birthday : '', id) : [];
           if (dup.length && !confirm('可能和其他學生重複：\n' + dupText(dup) + '\n\n仍要儲存嗎？')) throw new Error('已取消，沒有儲存');
-          const sv = await api('a.studentSave', { id, ...o, regenCode: !!o.regen }); toast('已儲存' + (sv.cardsLinked ? `；${sv.cardsLinked} 張上課卡已設為也適用新課程` : '')); show(); openStudent(id); }, { back: () => openStudent(id), extra: '<div data-dupw></div>' }); dupWatch($$('.mask').pop(), id); }
+          const sv = await api('a.studentSave', { id, ...o, regenCode: !!o.regen }); toast('已儲存' + (sv.cardsLinked ? `；${sv.cardsLinked} 張上課卡已設為也適用新課程` : '') + (sv.cardsUnlinked ? `；${sv.cardsUnlinked} 張上課卡已移除取消的課程` : '')); show(); openStudent(id); }, { back: () => openStudent(id), extra: '<div data-dupw></div>' }); dupWatch($$('.mask').pop(), id); }
       if (b.dataset.unbind) { if (!confirm('確定解除這位家長的綁定？')) return; await api('a.unbind', { userId: b.dataset.unbind, studentId: id }); toast('已解除'); m.remove(); show(); openStudent(id); }
       if (b.dataset.card) { m.remove(); cardDialog(d.cards.find(x => x.id === b.dataset.card), () => { show(); openStudent(id); }, () => openStudent(id)); }
     } catch (err) { toast(err.message, true); }
