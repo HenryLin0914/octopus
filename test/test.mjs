@@ -529,6 +529,24 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   ok(/僅限管理員/.test((await call('teacher', 'a.studentRemove', { id: a1.id })).error), '老師不能刪除學生');
   await call('boss', 'a.studentSave', { id: a1.id, name: '重複生', status: '停用' });
 }
+{ // 排課後，學生現有（限定別門課）的上課卡自動也適用新課程
+  const cA = (await call('boss', 'a.courseSave', { name: '原本的課', weekdays: [1], start: '06:00', end: '06:30', teacher: 'T' })).data.id, cB = (await call('boss', 'a.courseSave', { name: '新排的課', weekdays: [2], start: '06:00', end: '06:30', teacher: 'T' })).data.id;
+  const sid = (await call('boss', 'a.studentSave', { name: '換課生', courses: [cA] })).data.id;
+  await call('boss', 'a.topup', { studentId: sid, planId: 'P02', price: 100, courses: [cA] });
+  r = await call('boss', 'a.courseStudents', { courseId: cB, studentIds: [sid] });
+  let cd = (await call('boss', 'a.student', { id: sid })).data.cards[0];
+  ok(r.data.cardsLinked === 1 && cd.courses.split(',').includes(cA) && cd.courses.split(',').includes(cB), '加入新課程名單後，上課卡也適用新課程');
+  const cC = (await call('boss', 'a.courseSave', { name: '第三門課', weekdays: [3], start: '06:00', end: '06:30', teacher: 'T' })).data.id;
+  r = await call('boss', 'a.studentSave', { id: sid, name: '換課生', courses: [cA, cB, cC] });
+  cd = (await call('boss', 'a.student', { id: sid })).data.cards[0];
+  ok(r.data.cardsLinked === 1 && cd.courses.split(',').includes(cC), '編輯學生排課時，上課卡也跟著適用');
+  await call('boss', 'a.settingSave', { key: '排課時上課卡跟著適用', value: '否' });
+  const cD = (await call('boss', 'a.courseSave', { name: '第四門課', weekdays: [4], start: '06:00', end: '06:30', teacher: 'T' })).data.id;
+  r = await call('boss', 'a.courseStudents', { courseId: cD, studentIds: [sid] });
+  ok(!r.data.cardsLinked && !(await call('boss', 'a.student', { id: sid })).data.cards[0].courses.includes(cD), '關閉設定後不會自動加');
+  await call('boss', 'a.settingSave', { key: '排課時上課卡跟著適用', value: '是' });
+  for (const c of [cA, cB, cC, cD]) await call('boss', 'a.courseSave', { id: c, name: 'x' + c, weekdays: [1], start: '06:00', end: '06:30', status: '停開' });
+}
 { // 上課卡限定課程：一張卡可上多門課，扣堂只扣適用的卡
   const cs = (await call('boss', 'a.meta')).data.courses, [cA, cB, cC] = [0, 1, 2].map(n => cs[n] ? cs[n].id : (cs[0].id));
   const c2 = (await call('boss', 'a.courseSave', { name: '限定測試甲', weekdays: [1, 2, 3, 4, 5, 6, 0], start: '06:00', end: '06:30', teacher: 'T' })).data.id, c3 = (await call('boss', 'a.courseSave', { name: '限定測試乙', weekdays: [1, 2, 3, 4, 5, 6, 0], start: '07:00', end: '07:30', teacher: 'T' })).data.id;

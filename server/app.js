@@ -60,6 +60,7 @@ const SETTINGS = {
   '請假推播': ['是', '家長線上請假後，回覆「已收到請假」', 'bool'],
   '請假通知管理員': ['是', '家長線上請假後通知管理員與老師', 'bool'],
   '諮詢通知管理員': ['是', '家長從課表按「諮詢」留言時，用 LINE 通知管理員', 'bool'],
+  '排課時上課卡跟著適用': ['是', '學生加入新課程時，若手上的上課卡都限定別門課，自動把新課程加進他現有的上課卡，點名時才扣得到', 'bool'],
   '報名推播': ['是', '線上報名：通知管理員有新申請、通知家長審核結果', 'bool'],
   '租借推播': ['是', '教室租借：通知管理員有新預約／取消、通知租借人確認結果', 'bool'],
   '開放線上報名': ['是', '家長可在 LINE 課表對還沒參加的課程按「報名」', 'bool'],
@@ -253,6 +254,13 @@ export function createApp(opts = {}) {
   const validCards = (sid, courseId) => all("SELECT c.* FROM cards c JOIN card_students cs ON cs.card_id=c.id WHERE cs.student_id=? AND c.status='啟用' AND c.remain>0 AND (c.expire='' OR c.expire>=?) ORDER BY CASE WHEN c.courses<>'' THEN 0 ELSE 1 END, CASE WHEN (SELECT COUNT(*) FROM card_students x WHERE x.card_id=c.id)>1 THEN 1 ELSE 0 END, CASE WHEN c.expire='' THEN '9999' ELSE c.expire END, c.bought, c.id", sid, today()).filter(c => cardFits(c, courseId)); // 扣卡順序：限定課程的卡 → 自己專用的卡 → 家人共用的卡；同類先扣快到期的
   const totalRemain = (sid, courseId) => validCards(sid, courseId).reduce((n, c) => n + c.remain, 0);
   /** any＝管理員指定扣某張卡，不限這門課（例如臨時來上課、卡片沒有涵蓋這門課） */
+  /** 排課後：學生沒有適用這門課的卡時，把這門課加進他現有（還能用、限定別門課）的上課卡；回傳加了幾張 */
+  const cardsFollow = (sid, courseId) => {
+    if (!cfgOn('排課時上課卡跟著適用') || !courseId || validCards(sid, courseId).length) return 0;
+    const list = validCards(sid).filter(c => c.courses && !c.courses.split(',').includes(courseId));
+    list.forEach(c => run('UPDATE cards SET courses=? WHERE id=?', c.courses + ',' + courseId, c.id));
+    return list.length;
+  };
   const pickCard = (sid, need, courseId, preferId, any) => { if (preferId && any) { const c = validCards(sid).find(k => k.id === preferId && k.remain >= need); if (c) return c; }
     const list = validCards(sid, courseId).filter(c => c.remain >= need); return (preferId && list.find(c => c.id === preferId)) || list[0] || null; };
   /** 最吃緊的堂數：有限定課程的卡時，看學生每門固定課各自還能上幾堂，回傳最少的那門 */
@@ -724,7 +732,7 @@ export function createApp(opts = {}) {
       if (c.capacity > 0 && count >= c.capacity) throw new Error('這門課已額滿，請按「諮詢」聯絡教室');
       const review = cfgOn('報名需審核'), id = uid('G');
       run('INSERT INTO signups(id,student_id,course_id,status,time,by_user,by_name) VALUES(?,?,?,?,?,?,?)', id, stu.id, c.id, review ? '待審核' : '已加入', now(), user.userId, user.name);
-      if (!review) run('INSERT INTO enrollments VALUES(?,?,?)', stu.id, c.id, today());
+      if (!review) { run('INSERT INTO enrollments VALUES(?,?,?)', stu.id, c.id, today()); cardsFollow(stu.id, c.id); }
       const when = c.weekdays === '' ? (c.date_from || '').slice(5).replace('-', '/') + ' ' + c.start : '每週' + courseDays(c).map(d => '日一二三四五六'[d]).join('、') + ' ' + c.start + '–' + c.end;
       if (cfgOn('報名推播')) pushMsg(all("SELECT user_id FROM admins WHERE active=1 AND role='owner'").map(r => r.user_id), flexMsg('📝 線上報名｜' + stu.name + ' → ' + c.name, [flexBubble({ color: C.INFO, title: review ? '報名申請' : '新報名', name: stu.name,
         rows: [['課程', c.name], ['時間', when], ['申請人', user.name], ['剩餘堂數', totalRemain(stu.id) + ' 堂']], note: review ? '請到後台「總覽 → 報名申請」同意或婉拒。' : '已自動加入這門課的學生名單。', noteColor: C.SUB })]));
@@ -919,8 +927,8 @@ export function createApp(opts = {}) {
       const ids = [...new Set((b.studentIds || []).filter(student))];
       if (!ids.length) throw new Error('請至少選一位學生');
       let noCard = 0, added = 0;
+      if (b.addToRoster && user.admin.role === 'owner') ids.forEach(id => { if (!get('SELECT 1 x FROM enrollments WHERE student_id=? AND course_id=?', id, sess.course_id)) { run('INSERT INTO enrollments VALUES(?,?,?)', id, sess.course_id, today()); cardsFollow(id, sess.course_id); added++; } }); // 先加入名單（上課卡跟著適用），再記出席才扣得到
       ids.forEach(id => { const r = recordAttendance(sess, id, '出席', '後台', user.admin.name || user.name); if (!r.dup && !r.deduct) noCard++; });
-      if (b.addToRoster && user.admin.role === 'owner') ids.forEach(id => { if (!get('SELECT 1 x FROM enrollments WHERE student_id=? AND course_id=?', id, sess.course_id)) { run('INSERT INTO enrollments VALUES(?,?,?)', id, sess.course_id, today()); added++; } });
       return { marked: ids.length, noCard, added };
     },
     /** 課程的固定學生名單（點名單、家長課表與請假都依這份名單） */
@@ -929,8 +937,8 @@ export function createApp(opts = {}) {
       if (!Array.isArray(b.studentIds)) return { ids: all("SELECT e.student_id id FROM enrollments e JOIN students s ON s.id=e.student_id WHERE e.course_id=? AND s.status<>'停用'", b.courseId).map(r => r.id) };
       const want = [...new Set(b.studentIds.filter(student))], old = all('SELECT student_id id FROM enrollments WHERE course_id=?', b.courseId).map(r => r.id);
       old.filter(id => !want.includes(id)).forEach(id => run('DELETE FROM enrollments WHERE course_id=? AND student_id=?', b.courseId, id));
-      want.filter(id => !old.includes(id)).forEach(id => run('INSERT INTO enrollments VALUES(?,?,?)', id, b.courseId, today()));
-      return { ids: want, added: want.filter(id => !old.includes(id)).length, removed: old.filter(id => !want.includes(id)).length };
+      let linked = 0; want.filter(id => !old.includes(id)).forEach(id => { run('INSERT INTO enrollments VALUES(?,?,?)', id, b.courseId, today()); linked += cardsFollow(id, b.courseId); });
+      return { ids: want, added: want.filter(id => !old.includes(id)).length, removed: old.filter(id => !want.includes(id)).length, cardsLinked: linked };
     },
     'a.rent'(b) {
       const from = nd(b.from) || addDays(today(), -30);
@@ -1068,7 +1076,7 @@ export function createApp(opts = {}) {
       if (!g) throw new Error('這筆報名已經處理過了');
       const stu = student(g.student_id), c = get('SELECT * FROM courses WHERE id=?', g.course_id);
       run('UPDATE signups SET status=?, done_at=?, done_by=? WHERE id=?', b.approve ? '已加入' : '已婉拒', now(), user.admin.name || user.name, g.id);
-      if (b.approve && stu && c) run('INSERT OR IGNORE INTO enrollments VALUES(?,?,?)', stu.id, c.id, today());
+      if (b.approve && stu && c) { run('INSERT OR IGNORE INTO enrollments VALUES(?,?,?)', stu.id, c.id, today()); cardsFollow(stu.id, c.id); }
       if (stu && c && cfgOn('報名推播')) pushMsg(parentsOf(stu.id), flexMsg((b.approve ? '✅ 報名成功｜' : '報名結果｜') + stu.name + ' ' + c.name, [flexBubble({ color: b.approve ? C.OK : C.SUB, title: b.approve ? '報名成功' : '報名未成功', name: stu.name,
         rows: [['課程', c.name], ['老師', c.teacher]], note: b.approve ? '已加入課程名單，可在課表查看上課時間與請假。' : (str(b.reason) || '這次沒有辦法安排，詳情請按課表上的「諮詢」聯絡我們。'), noteColor: C.INK, btn: ['查看課表', 'schedule'] })]));
       return { ok: true };
@@ -1140,9 +1148,9 @@ export function createApp(opts = {}) {
         id = nextId('students', 'S', 4);
         run('INSERT INTO students(id,name,birthday,phone,bind_code,status,note,created_at) VALUES(?,?,?,?,?,?,?,?)', id, name, nd(b.birthday), str(b.phone, 30), newBindCode(), '在學', str(b.note), now());
       }
-      if (Array.isArray(b.courses)) API['a.enroll']({ studentId: id, courseIds: b.courses });
+      const en = Array.isArray(b.courses) ? API['a.enroll']({ studentId: id, courseIds: b.courses }) : {};
       if (b.familyWith && student(b.familyWith)) linkFamily([id, b.familyWith]);
-      return { id, code: student(id).bind_code };
+      return { id, code: student(id).bind_code, cardsLinked: en.cardsLinked || 0 };
     },
     /** 批次新增：b.rows = [{name, birthday, phone}] */
     'a.studentImport'(b) {
@@ -1152,9 +1160,10 @@ export function createApp(opts = {}) {
     'a.enroll'(b) {
       if (!student(b.studentId)) throw new Error('找不到學生');
       const ids = (b.courseIds || []).filter(id => get('SELECT 1 x FROM courses WHERE id=?', id));
-      run('DELETE FROM enrollments WHERE student_id=?', b.studentId);
-      ids.forEach(id => run('INSERT INTO enrollments VALUES(?,?,?)', b.studentId, id, today()));
-      return { courses: ids };
+      const old = all('SELECT course_id id FROM enrollments WHERE student_id=?', b.studentId).map(r => r.id);
+      run('DELETE FROM enrollments WHERE student_id=? AND course_id NOT IN (' + (ids.map(() => '?').join(',') || "''") + ')', b.studentId, ...ids); // 保留原本的加入日期
+      let linked = 0; ids.filter(id => !old.includes(id)).forEach(id => { run('INSERT INTO enrollments VALUES(?,?,?)', b.studentId, id, today()); linked += cardsFollow(b.studentId, id); });
+      return { courses: ids, cardsLinked: linked };
     },
     /** 單張卡：加入／移除一位共用的學生 */
     'a.cardShare'(b) {
@@ -1253,7 +1262,7 @@ export function createApp(opts = {}) {
       syncCourseSessions(c);
       const added = generateSessions();
       let copied = 0;
-      if (!b.id && b.copyStudentsFrom) all("SELECT e.student_id sid FROM enrollments e JOIN students st ON st.id=e.student_id WHERE e.course_id=? AND st.status='在學'", str(b.copyStudentsFrom, 20)).forEach(r => { run('INSERT INTO enrollments VALUES(?,?,?)', r.sid, id, today()); copied++; });
+      if (!b.id && b.copyStudentsFrom) all("SELECT e.student_id sid FROM enrollments e JOIN students st ON st.id=e.student_id WHERE e.course_id=? AND st.status='在學'", str(b.copyStudentsFrom, 20)).forEach(r => { run('INSERT INTO enrollments VALUES(?,?,?)', r.sid, id, today()); cardsFollow(r.sid, id); copied++; });
       if (c.status === '啟用' && !b.force) { const cf = all("SELECT * FROM sessions WHERE course_id=? AND date>=? AND status<>'停課' ORDER BY date LIMIT 400", id, today()).flatMap(conflictsOf); if (cf.length) throw conflictError(cf); }
       return { id, added, copied, upcoming: get("SELECT COUNT(*) n FROM sessions WHERE course_id=? AND date>=? AND status<>'停課'", id, today()).n,
         past: get("SELECT COUNT(*) n FROM sessions WHERE course_id=? AND date<? AND status<>'停課'", id, today()).n };
@@ -1285,7 +1294,7 @@ export function createApp(opts = {}) {
           b.courseId = nextId('courses', 'C', 2);
           run("INSERT INTO courses(id,name,teacher,weekdays,start,end,room,deduct,capacity,color,status,date_from,date_to) VALUES(?,?,?,'',?,?,?,?,0,?,'啟用',?,?)", b.courseId, name, str(b.newCourse.teacher, 40), start, end, str(b.newCourse.room, 40),
             Math.max(0, Math.floor(Number(b.newCourse.deduct ?? 1)) || 0) || 1, COLORS.includes(b.newCourse.color) ? b.newCourse.color : COLORS[0], date, date);
-          (b.newCourse.studentIds || []).filter(student).forEach(sid => run('INSERT INTO enrollments VALUES(?,?,?)', sid, b.courseId, today()));
+          (b.newCourse.studentIds || []).filter(student).forEach(sid => { run('INSERT INTO enrollments VALUES(?,?,?)', sid, b.courseId, today()); cardsFollow(sid, b.courseId); });
           b.teacher = ''; b.room = '';
         }
         if (!get('SELECT 1 x FROM courses WHERE id=?', b.courseId)) throw new Error('請選擇課程');
