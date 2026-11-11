@@ -313,15 +313,21 @@ export function createApp(opts = {}) {
       else note = totalRemain(sid, info.courseId) > 0 ? '單張上課卡剩餘堂數不足 ' + need + ' 堂，未扣堂' : totalRemain(sid) > 0 ? '沒有適用這門課的上課卡，未扣堂' : '無可用上課卡，未扣堂';
     }
     run('INSERT INTO attendance(id,session_id,student_id,status,method,time,deduct,card_id,operator,note) VALUES(?,?,?,?,?,?,?,?,?,?)', uid('A'), sess.id, sid, status, method, now(), deduct, cardId, operator, note);
-    const remain = totalRemain(sid, info.courseId);
-    if (notify) notifyAttendance(info, sid, status, deduct, remain, cardId);
+    const remain = shownRemain(sid, info.courseId, cardId);
+    // 應扣卻沒扣到（沒有適用的卡）：不發「剩 0 堂」的通知；之後管理員選卡補扣時才發
+    if (notify && !(need > 0 && !deduct)) notifyAttendance(info, sid, status, deduct, remain, cardId);
     return { status, deduct, remain, note, cardId };
   }
   /** 停課／刪除場次：這堂已點的名全部取消，扣掉的堂數退回原卡 */
   const refundSession = (sess, why) => all("SELECT student_id id FROM attendance WHERE session_id=? AND status<>'取消'", sess.id).forEach(r => recordAttendance(sess, r.id, '取消', '後台', why, false));
+  /** 通知與畫面上顯示的剩餘堂數：扣的是不適用這門課的卡（管理員指定）時，顯示那張卡剩幾堂，不顯示「這門課 0 堂」 */
+  function shownRemain(sid, courseId, cardId) {
+    const card = cardId ? get('SELECT * FROM cards WHERE id=?', cardId) : null;
+    return card && !cardFits(card, courseId) ? card.remain : totalRemain(sid, courseId);
+  }
   function notifyAttendance(info, sid, status, deduct, remain, cardId) {
-    const name = (student(sid) || {}).name || sid, card = cardId ? get('SELECT * FROM cards WHERE id=?', cardId) : null, scoped = totalRemain(sid) !== remain;
-    const label = scoped ? '這門課可用堂數' : '剩餘堂數';
+    const name = (student(sid) || {}).name || sid, card = cardId ? get('SELECT * FROM cards WHERE id=?', cardId) : null, other = !!(card && !cardFits(card, info.courseId)), scoped = !other && totalRemain(sid) !== remain;
+    const label = other ? '這張卡剩餘堂數' : scoped ? '這門課可用堂數' : '剩餘堂數';
     const low = deduct > 0 && cfgOn('低堂數推播') && remain <= cfgNum('低堂數門檻', 2);
     let msg = null;
     if (status === '出席' && cfgOn('報到推播')) msg = flexMsg('✅ ' + name + ' 已報到｜剩餘 ' + remain + ' 堂', [flexBubble({
@@ -919,7 +925,8 @@ export function createApp(opts = {}) {
       if (card.remain < need) throw new Error('這張卡的堂數不夠');
       if (r.deduct > 0 && r.card_id) run("UPDATE cards SET remain=remain+?, status=CASE WHEN status='用完' THEN '啟用' ELSE status END WHERE id=?", r.deduct, r.card_id);
       const left = card.remain - need; run('UPDATE cards SET remain=?, status=? WHERE id=?', left, left <= 0 ? '用完' : '啟用', card.id);
-      run('UPDATE attendance SET deduct=?, card_id=?, note=? WHERE id=?', need, card.id, '改扣 ' + cardLabel(card) + '（' + (user.admin.name || user.name) + '）', r.id);
+      run('UPDATE attendance SET deduct=?, card_id=?, note=? WHERE id=?', need, card.id, (r.deduct > 0 ? '改扣 ' : '補扣 ') + cardLabel(card) + '（' + (user.admin.name || user.name) + '）', r.id);
+      if (!(r.deduct > 0)) notifyAttendance(info, b.studentId, r.status, need, shownRemain(b.studentId, info.courseId, card.id), card.id); // 原本沒扣到、沒發通知：補扣後才通知家長
       return { ok: true, card: cardLabel(card) };
     },
     /** 全部出席：名單上還沒點名的學生（含補課）一次記為出席 */

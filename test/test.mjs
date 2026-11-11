@@ -470,11 +470,15 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
     const day2 = (await call('boss', 'a.meta')).data.today, s2 = (await call('boss', 'a.week', { start: day2, days: 7 })).data.sessions.find(x => x.courseId === c2).sessionId;
     const kid = (await call('boss', 'a.studentSave', { name: '只有別門卡' })).data.id; await call('boss', 'a.topup', { studentId: kid, planId: 'P02', price: 100, courses: [c] });
     let ro = (await call('boss', 'a.roster', { sessionId: s2 })).data.list;
+    await call('boss', 'a.settingSave', { key: '報到推播', value: '是' });
+    await call('kidParent', 'bind', { code: (await call('boss', 'a.students')).data.find(x => x.id === kid).code, relation: '母親' });
+    let n0 = pushes.length;
     r = await call('boss', 'a.mark', { sessionId: s2, studentId: kid, status: '出席' });
-    ok(r.data.deduct === 0, '卡片不涵蓋這門課，預設不扣');
+    ok(r.data.deduct === 0 && pushes.length === n0, '卡片不涵蓋這門課，預設不扣，也不發「剩 0 堂」通知');
     ro = (await call('boss', 'a.roster', { sessionId: s2 })).data.list.find(x => x.id === kid);
     ok(!ro.cards.length && ro.oc.length === 1, '點名單列出可以指定扣的其他卡');
     r = await call('boss', 'a.attCard', { sessionId: s2, studentId: kid, cardId: ro.oc[0].id, anyCard: true });
+    { const last = JSON.stringify(pushes.slice(n0)); ok(pushes.length === n0 + 1 && /剩餘 9 堂/.test(last) && /這張卡剩餘堂數/.test(last) && !/剩餘 0 堂/.test(last), '補扣後才通知家長，顯示那張卡剩幾堂'); }
     ro = (await call('boss', 'a.roster', { sessionId: s2 })).data.list.find(x => x.id === kid);
     ok(r.ok && ro.deduct === 1 && !!ro.cardId, '管理員可指定扣不限課程的卡');
     await call('boss', 'a.mark', { sessionId: s2, studentId: kid, status: '取消' });
