@@ -331,7 +331,7 @@ export function createApp(opts = {}) {
   /** 取消代扣：堂數退回原卡，紀錄留著（狀態改為取消） */
   function guestCancel(g, by) { guestRefund(g); run("UPDATE guests SET status='取消', operator=? WHERE id=?", (g.operator ? g.operator + '；' : '') + now() + ' 由 ' + by + ' 取消', g.id); }
   /** 從指定的卡（沒指定就依平常的扣卡順序）扣 need 堂；扣不到直接報錯，不留下沒扣堂的代扣 */
-  function guestCharge(sid, need, courseId, cardId, any) {
+  function guestCharge(sid, need, courseId, cardId, any, owner, per = 1) {
     let card;
     if (cardId) {
       card = validCards(sid, any ? '' : courseId).find(c => c.id === cardId);
@@ -339,7 +339,11 @@ export function createApp(opts = {}) {
       if (card.remain < need) throw new Error('這張卡只剩 ' + card.remain + ' 堂，不夠扣 ' + need + ' 堂');
     } else {
       card = pickCard(sid, need, courseId);
-      if (!card) throw new Error(totalRemain(sid, courseId) > 0 ? '沒有一張卡夠扣 ' + need + ' 堂，請減少人數、分次代扣，或先儲值' : totalRemain(sid) > 0 ? '沒有適用這門課的上課卡，請指定要扣哪一張卡' : '沒有可用的堂數，請先儲值');
+      if (!card) {
+        const max = Math.max(0, ...validCards(sid, courseId).map(c => c.remain));
+        throw new Error(max > 0 ? '堂數不足：要扣 ' + need + ' 堂，單張卡最多只剩 ' + max + ' 堂。' + (max >= per ? '請減少人數、分次代扣，或先儲值' : '請先儲值')
+          : totalRemain(sid) > 0 ? '沒有適用這門課的上課卡，' + (owner ? '請指定要扣哪一張卡' : '請管理員指定要扣哪一張卡') : '沒有可用的堂數，請先儲值');
+      }
     }
     const left = card.remain - need;
     run('UPDATE cards SET remain=?, status=? WHERE id=?', left, left <= 0 ? '用完' : '啟用', card.id);
@@ -949,7 +953,7 @@ export function createApp(opts = {}) {
       const sess = sessRow(b.sessionId);
       if (!sess || !student(b.studentId)) throw new Error('找不到學生或場次');
       const out = c => ({ id: c.id, label: cardLabel(c), remain: c.remain }), fit = validCards(b.studentId, sess.course_id);
-      return { cards: fit.map(out), other: user.admin.role === 'owner' ? validCards(b.studentId).filter(c => !fit.some(f => f.id === c.id)).map(out) : [] };
+      return { cards: fit.map(out), other: user.admin.role === 'owner' ? validCards(b.studentId).filter(c => !fit.some(f => f.id === c.id)).map(out) : [], otherRemain: totalRemain(b.studentId) - fit.reduce((n, c) => n + c.remain, 0) };
     },
     /** 新增或修改朋友代扣：學員帶朋友來上課，扣學員自己的卡。備註家長看得到 */
     'a.guestSave'(b, user) {
@@ -977,7 +981,7 @@ export function createApp(opts = {}) {
       } else if (!old || want || people !== old.people) { // 新增、換卡，或原本沒有扣到卡：退回舊的、重新扣
         if (old) guestRefund(old);
         deduct = people * info.deduct;
-        cardId = guestCharge(stu.id, deduct, sess.course_id, want, any);
+        cardId = guestCharge(stu.id, deduct, sess.course_id, want, any, user.admin.role === 'owner', info.deduct);
       }
       if (old) run('UPDATE guests SET people=?, deduct=?, card_id=?, note=? WHERE id=?', people, deduct, cardId, note, id);
       else run('INSERT INTO guests(id,session_id,student_id,people,deduct,card_id,note,operator,time) VALUES(?,?,?,?,?,?,?,?,?)', id, sess.id, stu.id, people, deduct, cardId, note, by, now());

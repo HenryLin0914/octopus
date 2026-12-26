@@ -772,19 +772,32 @@ async function guestDialog(sessionId, i, d, studentId, g, refresh) {
     }, { saveText: g ? '儲存' : '確定代扣', extra: '<p class="s" data-gsum></p>',
       del: g ? { text: '取消代扣', confirm: `取消這筆代扣？\n${g.name} 會退回 ${g.deduct} 堂。`, run: async () => { const r = await api('a.guestDelete', { id: g.id }); toast('已取消，退回 ' + r.refunded + ' 堂'); await refresh(); } } : null });
   const sel = $('[name="cardId"]', m), ppl = $('[name="people"]', m), who = $('[name="studentId"]', m), sum = $('[data-gsum]', m); ppl.min = 1; ppl.max = 20;
-  const total = () => { const n = Math.floor(Number(ppl.value)) || 0; sum.textContent = `每人扣 ${per} 堂，共扣 ${n * per} 堂。學生本人的點名請另外按「出席」，這裡只扣朋友的部分。`; };
+  let info = null; // 目前選的學生有哪些卡；null＝還沒選或讀取中
+  /** 還沒送出就先告訴使用者夠不夠扣；回傳扣不了的原因 */
+  const lack = need => {
+    if (!info) return '';
+    const back = g && sel.value === g.cardId ? g.deduct : 0, all = [...info.cards, ...info.other]; // 編輯且沒換卡：原本扣的可以抵用
+    if (g && !sel.value) return need > g.deduct ? '原本那張卡已用完或不能使用，要加人數請改選其他卡。' : '';
+    if (sel.value) { const k = all.find(c => c.id === sel.value), have = (k ? k.remain : 0) + back; return need > have ? `堂數不足：要扣 ${need} 堂，這張卡只有 ${have} 堂可扣。` : ''; }
+    const max = Math.max(0, ...info.cards.map(c => c.remain));
+    if (!max) return info.other.length ? '沒有適用這門課的卡，請在上面選一張要扣的卡。' : info.otherRemain > 0 ? '沒有適用這門課的卡，請管理員指定要扣哪一張卡。' : '沒有可用的堂數，請先儲值。';
+    return need > max ? `堂數不足：要扣 ${need} 堂，單張卡最多只剩 ${max} 堂。${max >= per ? `最多可帶 ${Math.floor(max / per)} 位，或分次代扣、先儲值。` : '請先儲值。'}` : '';
+  };
+  const total = () => { const n = Math.floor(Number(ppl.value)) || 0, why = n > 0 ? lack(n * per) : ''; $('[data-save]', m).disabled = !!why;
+    sum.innerHTML = `${why ? `<b style="color:var(--bad)">${esc(why)}</b><br>` : ''}每人扣 ${per} 堂，共扣 ${n * per} 堂。學生本人的點名請另外按「出席」，這裡只扣朋友的部分。`; };
   let seq = 0;
   const cards = async sid => {
-    const my = ++seq; if (!sid) { sel.innerHTML = '<option value="">請先選擇學生</option>'; return; }
+    const my = ++seq; info = null; total(); if (!sid) { sel.innerHTML = '<option value="">請先選擇學生</option>'; return; }
     sel.innerHTML = '<option value="">讀取中…</option>'; // 換人後先清掉前一位的卡
     let r; try { r = await api('a.guestInfo', { sessionId, studentId: sid }); } catch (err) { return toast(err.message, true); }
     if (my !== seq) return; // 很快換了另一位學生：丟掉較早的結果
     const op = (k, any) => `<option value="${esc(k.id)}" ${any ? 'data-any="1"' : ''} ${g && k.id === g.cardId ? 'selected' : ''}>${esc(k.label)}｜剩 ${k.remain} 堂</option>`;
     const known = g && [...r.cards, ...r.other].some(k => k.id === g.cardId);
-    sel.innerHTML = (g ? (known ? '' : `<option value="" selected>${esc(g.card || '原本的卡')}（目前，不換卡）</option>`) : r.cards.length ? '<option value="">自動（依平常的扣卡順序）</option>' : `<option value="">${r.other.length ? '沒有適用這門課的卡，請選一張' : '沒有可用的堂數，請先儲值'}</option>`)
+    sel.innerHTML = (g ? (known ? '' : `<option value="" selected>${esc(g.card || '原本的卡')}（目前，不換卡）</option>`) : r.cards.length ? '<option value="">自動（依平常的扣卡順序）</option>' : `<option value="">${r.other.length ? '沒有適用這門課的卡，請選一張' : r.otherRemain > 0 ? '沒有適用這門課的卡' : '沒有可用的堂數，請先儲值'}</option>`)
       + (r.cards.length ? `<optgroup label="適用這門課">${r.cards.map(k => op(k)).join('')}</optgroup>` : '') + (r.other.length ? `<optgroup label="其他上課卡（不限這門課）">${r.other.map(k => op(k, true)).join('')}</optgroup>` : '');
+    info = r; total();
   };
-  ppl.addEventListener('input', total); if (who) who.addEventListener('change', () => cards(who.value)); total(); await cards(g ? g.studentId : studentId);
+  ppl.addEventListener('input', total); sel.addEventListener('change', total); if (who) who.addEventListener('change', () => cards(who.value)); total(); await cards(g ? g.studentId : studentId);
 }
 async function openSession(id) {
   const d = await api('a.roster', { sessionId: id }), i = d.info;
@@ -796,15 +809,15 @@ async function openSession(id) {
       return `<div class="rhead"><b>點名</b><span class="sp"></span>${todo ? `<button class="btn sm ok" data-a="all">剩下 ${todo} 位全部出席</button>` : ''}<button class="btn sm" data-a="qr">QR 報到</button></div>
     <div class="rsum"><span class="ok"><b>${here}</b>出席</span><span class="w"><b>${lv}</b>請假</span><span class="b"><b>${ab}</b>缺席</span><span class="${todo ? 'todo' : ''}"><b>${todo}</b>還沒點</span></div>
     <details class="rrule"><summary>什麼時候扣堂？　${rule.split('｜')[0]}</summary><div>${rule.split('｜').slice(1).join('｜')}<br>按下狀態的當下就會扣（或不扣），不用等結算。有好幾張卡時的順序：限定這門課的卡 → 自己專用的卡 → 家人共用的卡，同類先扣快到期的；每一列都會寫出「會扣」哪一張，要換用「⋯」。點錯了再按一次同一個狀態，或用「⋯」→「清除點名」，堂數會立刻退回。<br>「結算」只是把還沒點的人一次記為缺席。${owner() ? '扣堂規則在「設定」可以修改。' : ''}</div></details>`; })() + `
-    <div class="roster">${d.list.length ? d.list.map(x => { const need = x.status && (x.status === '出席' || (x.status === '請假' && (d.rules || {}).leave) || (x.status === '缺席' && (d.rules || {}).absent)), opened = d.open === x.id;
-      const res = !x.status ? (x.remain <= 0 ? (x.other > 0 ? `<span class="rw">沒有適用這門課的卡（其他卡剩 ${x.other} 堂）${owner() ? '，可在下方選一張卡扣' : '，報到不會扣堂'}</span>` : '<span class="rw">沒有可用的堂數，報到不會扣堂</span>') : `可用 ${x.remain} 堂${x.cards[0] ? '　會扣：' + esc(x.cards[0].label) : ''}`)
-        : x.card ? `<span class="rok">已扣 ${x.deduct} 堂</span>　剩 ${x.remain} 堂<br>扣的是：${esc(x.card)}` : need ? `<span class="rw">沒有扣到堂數</span>${x.cards.length ? '　現在有可用的卡了，可以補扣' : '　沒有可用的卡'}` : `不扣堂　可用 ${x.remain} 堂`;
+    <div class="roster">${d.list.length ? d.list.map(x => { const need = x.status && (x.status === '出席' || (x.status === '請假' && (d.rules || {}).leave) || (x.status === '缺席' && (d.rules || {}).absent)), opened = d.open === x.id, per = (d.rules || {}).deduct || 1, enough = x.cards.filter(k => k.remain >= per); // 單張卡夠扣一堂課的才算扣得到
+      const res = !x.status ? (x.remain <= 0 ? (x.other > 0 ? `<span class="rw">沒有適用這門課的卡（其他卡剩 ${x.other} 堂）${owner() ? '，可在下方選一張卡扣' : '，報到不會扣堂'}</span>` : '<span class="rw">沒有可用的堂數，報到不會扣堂</span>') : enough.length ? `可用 ${x.remain} 堂　會扣：${esc(enough[0].label)}` : `<span class="rw">剩 ${x.remain} 堂，單張卡不夠扣 ${per} 堂，報到不會扣堂</span>`)
+        : x.card ? `<span class="rok">已扣 ${x.deduct} 堂</span>　剩 ${x.remain} 堂<br>扣的是：${esc(x.card)}` : need ? `<span class="rw">沒有扣到堂數</span>${enough.length ? '　現在有可用的卡了，可以補扣' : x.cards.length ? `　單張卡不夠扣 ${per} 堂，請先儲值` : '　沒有可用的卡'}` : `不扣堂　可用 ${x.remain} 堂`;
       return `<div class="rr ${x.status ? 'done' : ''}"><div class="rr-m"><div class="rr-n"><b>${esc(x.name)}</b>${x.makeup ? '<span class="tag info">補課</span>' : x.fixed ? '' : '<span class="tag">臨時</span>'}${x.method && x.method !== '後台' ? `<span class="tag">${esc(x.method)}</span>` : ''}</div><div class="rr-s">${res}${x.makeupAt ? '　已排補課 ' + esc(x.makeupAt) : ''}</div></div>
         <div class="mk3">${[['出席', 'ok'], ['請假', 'w'], ['缺席', 'b']].map(b => `<button class="${x.status === b[0] ? b[1] : ''}" data-mk="${x.status === b[0] ? '取消' : b[0]}" data-id="${esc(x.id)}" aria-pressed="${x.status === b[0]}">${b[0]}</button>`).join('')}</div>
         <button class="rr-x ${opened ? 'on' : ''}" data-more="${esc(x.id)}" aria-label="更多操作">⋯</button>
         ${owner() && ((!x.status && !x.cards.length && (x.oc || []).length) || (need && !x.card && (x.cards.length || (x.oc || []).length))) ? `<div class="rr-pick"><select data-pick="${esc(x.id)}" aria-label="選擇要扣的上課卡"><option value="">${x.status ? '選一張卡補扣 ▾' : '選卡並記為出席 ▾'}</option>${x.cards.length ? `<optgroup label="適用這門課">${x.cards.map(k => `<option value="${esc(k.id)}">${esc(k.label)}｜剩 ${k.remain} 堂</option>`).join('')}</optgroup>` : ''}${(x.oc || []).length ? `<optgroup label="其他上課卡（不限這門課）">${x.oc.map(k => `<option value="${esc(k.id)}" data-any="1">${esc(k.label)}｜剩 ${k.remain} 堂</option>`).join('')}</optgroup>` : ''}</select></div>` : ''}
         ${opened ? `<div class="rr-a"><button class="btn sm" data-guest="${esc(x.id)}">＋ 朋友代扣</button>${x.status ? `<button class="btn sm" data-mk="取消" data-id="${esc(x.id)}">清除點名${x.deduct ? '（退回 ' + x.deduct + ' 堂）' : ''}</button>` : ''}
-          ${owner() && x.card && x.cards.some(k => k.id !== x.cardId) ? `<button class="btn sm" data-swap="${esc(x.id)}">換一張卡扣</button>` : ''}${owner() && need && !x.card && x.cards.length ? `<button class="btn sm p" data-swap="${esc(x.id)}">補扣堂</button>` : ''}
+          ${owner() && x.card && x.cards.some(k => k.id !== x.cardId) ? `<button class="btn sm" data-swap="${esc(x.id)}">換一張卡扣</button>` : ''}${owner() && need && !x.card && enough.length ? `<button class="btn sm p" data-swap="${esc(x.id)}">補扣堂</button>` : ''}
           ${x.status === '請假' ? `<button class="btn sm" data-mu="${esc(x.id)}" data-name="${esc(x.name)}">${x.makeupAt ? '改補課' : '排補課'}</button>` : ''}${x.makeup && !x.status ? `<button class="btn sm" data-unmu="${esc(x.id)}">取消補課</button>` : ''}
           ${!x.fixed && !x.makeup && owner() ? `<button class="btn sm" data-fix="${esc(x.id)}">加入固定名單</button>` : ''}
           ${!x.fixed && !x.makeup ? `<button class="btn sm" style="color:var(--bad)" data-rm="${esc(x.id)}">從這堂移除${x.deduct ? '（退回 ' + x.deduct + ' 堂）' : ''}</button>` : x.fixed && owner() ? `<button class="btn sm" style="color:var(--bad)" data-unfix="${esc(x.id)}" data-name="${esc(x.name)}">移出固定名單</button>` : ''}</div>` : ''}</div>`; }).join('') : '<div class="empty" style="padding:14px 0">這堂課還沒有學生。按下方「加入學生報到」，或到「管理名單」設定固定學生。</div>'}</div>

@@ -706,7 +706,7 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
     ok(/改選其他卡/.test((await c('boss', 'a.guestSave', { id: gid, people: 3 })).error) && rm(k.id) === 8 && rm(other.id) === 10, '過期卡要加人數：提示改選其他卡，不會自動換');
     x = await c('boss', 'a.guestSave', { id: gid, cardId: other.id }); ok(x.data.cardId === other.id && rm(k.id) === 10 && rm(other.id) === 8, '明確換卡：舊卡全退、新卡全扣');
     await c('boss', 'a.cardSave', { id: k.id, remain: 10, expire: '', courses: [], studentIds: [st.id] }); await c('boss', 'a.guestSave', { id: gid, cardId: k.id, people: 3 }); await c('boss', 'a.cardSave', { id: other.id, remain: 0, expire: '', courses: [], studentIds: [s2.id] }); }
-  ok(/不夠|沒有一張卡/.test((await c('boss', 'a.guestSave', { id: gid, people: 11 })).error) && await remain() === 7, '堂數不夠：報錯且原本的代扣維持不變');
+  ok(/不夠|堂數不足/.test((await c('boss', 'a.guestSave', { id: gid, people: 11 })).error) && await remain() === 7, '堂數不夠：報錯且原本的代扣維持不變');
   ok((await Promise.all([0, -1, 1.5, 21, 'x'].map(p => c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: p })))).every(k => !k.ok) && await remain() === 7, '人數不合理被拒');
   ok(/沒有可用的堂數/.test((await c('boss', 'a.guestSave', { sessionId: S, studentId: s2.id })).error), '沒有堂數的學生不能代扣');
   const card = g.all('SELECT * FROM cards').find(k => k.remain > 0); x = (await c('boss', 'a.cardLog', { id: card.id })).data;
@@ -724,6 +724,14 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
     if (f) { const q = g.all("SELECT id FROM guests WHERE session_id=? AND status='有效'", f.id)[0]; if (q) await c('boss', 'a.guestDelete', { id: q.id }); } ok(await remain() === before, '還原後堂數一致'); }
   ok((await c('boss', 'a.guestDelete', { id: gid })).data.refunded === 3 && await remain() === 10 && !(await c('boss', 'a.guestDelete', { id: gid })).ok && await remain() === 10, '取消代扣退回堂數，不會重複退');
   ok((await c('ma', 'card', { studentId: st.id })).data.guests.length === 0, '取消後家長端不再顯示');
+  { const f = g.all('SELECT * FROM cards WHERE remain=10')[0], err = async (who, d) => (await c(who, 'a.guestSave', { sessionId: S, studentId: st.id, ...d })).error || '';
+    await c('boss', 'a.cardSave', { id: f.id, remain: 1, courses: [], studentIds: [st.id] });
+    ok(/要扣 2 堂，單張卡最多只剩 1 堂。請減少人數/.test(await err('boss', { people: 2 })) && await remain() === 1, '堂數不足：說明要扣幾堂、剩幾堂，且不扣');
+    g.all('SELECT 1'); await c('boss', 'a.courseSave', { id: c1, name: '街舞', weekdays: [1, 2, 3, 4, 5, 6, 0], start: '19:00', end: '20:00', deduct: 2 });
+    const e1 = await err('boss', { people: 1 }); ok(/請先儲值/.test(e1) && !/減少人數/.test(e1), '帶 1 位都不夠扣時，不會叫人減少人數');
+    await c('boss', 'a.courseSave', { id: c1, name: '街舞', weekdays: [1, 2, 3, 4, 5, 6, 0], start: '19:00', end: '20:00', deduct: 1 }); await c('boss', 'a.cardSave', { id: f.id, remain: 10, courses: [c2], studentIds: [st.id] });
+    ok(/請管理員指定/.test(await err('tea', {})) && /請指定要扣/.test(await err('boss', {})) && (await c('tea', 'a.guestInfo', { sessionId: S, studentId: st.id })).data.otherRemain === 10, '卡片不適用：老師與管理員看到各自能做的提示');
+    await c('boss', 'a.cardSave', { id: f.id, remain: 10, courses: [], studentIds: [st.id] }); }
   // 用完的卡：取消後恢復；不適用的卡只有管理員能指定
   x = await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: 10 }); ok(x.data.remain === 0 && g.all('SELECT status FROM cards WHERE id=?', card.id)[0].status === '用完', '剛好扣完');
   await c('boss', 'a.sessionSave', { id: S, date: ses[1].date, start: '19:00', end: '20:00', status: '停課', force: true });
