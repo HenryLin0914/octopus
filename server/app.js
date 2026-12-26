@@ -964,11 +964,20 @@ export function createApp(opts = {}) {
       const info = sessionInfo(sess), note = str(b.note ?? (old ? old.note : ''), 200), any = !!b.anyCard && user.admin.role === 'owner', want = str(b.cardId, 40);
       if (!old && stu.status === '停用') throw new Error('這位學生已停用');
       let id = old ? old.id : uid('G'), deduct = old ? old.deduct : 0, cardId = old ? old.card_id : '';
-      if (!old || people !== old.people || (want && want !== old.card_id)) { // 只改備註時不動堂數
+      if (old && old.card_id && (!want || want === old.card_id)) { // 沒換卡：只在原本那張卡上補差額，卡片過期或用完也能減少人數，不會改扣到別張
+        if (people !== old.people) {
+          deduct = people * info.deduct;
+          const diff = deduct - old.deduct;
+          if (diff > 0) {
+            const c = validCards(stu.id).find(k => k.id === old.card_id);
+            if (!c || c.remain < diff) throw new Error(c ? '原本那張卡只剩 ' + c.remain + ' 堂，不夠再扣 ' + diff + ' 堂，請改選其他卡' : '原本那張卡已用完或不能使用，請改選其他卡');
+            guestCharge(stu.id, diff, sess.course_id, old.card_id, true);
+          } else guestRefund({ card_id: old.card_id, deduct: -diff });
+        }
+      } else if (!old || want || people !== old.people) { // 新增、換卡，或原本沒有扣到卡：退回舊的、重新扣
         if (old) guestRefund(old);
         deduct = people * info.deduct;
-        const keep = old && !want && validCards(stu.id).some(c => c.id === old.card_id && c.remain >= deduct); // 只改人數：盡量扣原本那張
-        cardId = guestCharge(stu.id, deduct, sess.course_id, keep ? old.card_id : want, any || keep || (old && want === old.card_id));
+        cardId = guestCharge(stu.id, deduct, sess.course_id, want, any);
       }
       if (old) run('UPDATE guests SET people=?, deduct=?, card_id=?, note=? WHERE id=?', people, deduct, cardId, note, id);
       else run('INSERT INTO guests(id,session_id,student_id,people,deduct,card_id,note,operator,time) VALUES(?,?,?,?,?,?,?,?,?)', id, sess.id, stu.id, people, deduct, cardId, note, by, now());

@@ -700,11 +700,17 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   ok((await c('boss', 'a.guestSave', { id: gid, note: '改備註' })).ok && await remain() === 8, '只改備註不動堂數');
   const n1 = sent.length; x = await c('boss', 'a.guestSave', { id: gid, people: 3, notify: true });
   ok(x.data.deduct === 3 && x.data.note === '改備註' && await remain() === 7 && sent.length === n1 + 1 && x.data.notified === 1, '改人數：退回重扣，勾選通知才推播給家長');
+  { const k = g.all('SELECT * FROM cards')[0], other = (await c('boss', 'a.topup', { studentId: st.id, planId: 'P02' })) && g.all('SELECT * FROM cards WHERE id<>?', k.id)[0], rm = id => g.all('SELECT remain FROM cards WHERE id=?', id)[0].remain;
+    await c('boss', 'a.cardSave', { id: k.id, remain: 7, expire: addDays(today(), -1), courses: [], studentIds: [st.id] });
+    x = await c('boss', 'a.guestSave', { id: gid, people: 2 }); ok(x.data.cardId === k.id && rm(k.id) === 8 && rm(other.id) === 10, '上課卡過期後減少人數：退回原卡，不會改扣別張卡');
+    ok(/改選其他卡/.test((await c('boss', 'a.guestSave', { id: gid, people: 3 })).error) && rm(k.id) === 8 && rm(other.id) === 10, '過期卡要加人數：提示改選其他卡，不會自動換');
+    x = await c('boss', 'a.guestSave', { id: gid, cardId: other.id }); ok(x.data.cardId === other.id && rm(k.id) === 10 && rm(other.id) === 8, '明確換卡：舊卡全退、新卡全扣');
+    await c('boss', 'a.cardSave', { id: k.id, remain: 10, expire: '', courses: [], studentIds: [st.id] }); await c('boss', 'a.guestSave', { id: gid, cardId: k.id, people: 3 }); await c('boss', 'a.cardSave', { id: other.id, remain: 0, expire: '', courses: [], studentIds: [s2.id] }); }
   ok(/不夠|沒有一張卡/.test((await c('boss', 'a.guestSave', { id: gid, people: 11 })).error) && await remain() === 7, '堂數不夠：報錯且原本的代扣維持不變');
   ok((await Promise.all([0, -1, 1.5, 21, 'x'].map(p => c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: p })))).every(k => !k.ok) && await remain() === 7, '人數不合理被拒');
   ok(/沒有可用的堂數/.test((await c('boss', 'a.guestSave', { sessionId: S, studentId: s2.id })).error), '沒有堂數的學生不能代扣');
-  const card = g.all('SELECT * FROM cards')[0]; x = (await c('boss', 'a.cardLog', { id: card.id })).data;
-  ok(x.uses.length === 1 && x.uses[0].deduct === 3 && (await c('boss', 'a.cards')).data[0].usage[0].n === 3, '上課卡使用明細與已用堂數含朋友代扣');
+  const card = g.all('SELECT * FROM cards').find(k => k.remain > 0); x = (await c('boss', 'a.cardLog', { id: card.id })).data;
+  ok(x.uses.length === 1 && x.uses[0].deduct === 3 && (await c('boss', 'a.cards')).data.find(k => k.id === card.id).usage[0].n === 3, '上課卡使用明細與已用堂數含朋友代扣');
   x = (await c('boss', 'a.attendance', { month: ses[1].date.slice(0, 7), studentId: st.id })).data; ok(x.guests.length === 1 && x.total.total === 0 && (await c('boss', 'a.attendance', { month: ses[1].date.slice(0, 7), courseId: c2 })).data.guests.length === 0, '後台出席頁列出代扣，可依課程篩選，不影響出席率');
   ok((await c('boss', 'a.student', { id: st.id })).data.guests.length === 1 && /改備註/.test((await c('boss', 'a.export', { table: 'guests' })).data.csv), '學生明細與匯出都有代扣');
   ok(/不能刪除/.test((await c('boss', 'a.sessionDelete', { id: S })).error) && /不能刪除/.test((await c('boss', 'a.courseDelete', { id: c1 })).error), '有代扣的場次與課程不能直接刪除');
@@ -712,13 +718,13 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   ok((await c('boss', 'a.guestDelete', { id: gid })).data.refunded === 3 && await remain() === 10 && !(await c('boss', 'a.guestDelete', { id: gid })).ok && await remain() === 10, '取消代扣退回堂數，不會重複退');
   ok((await c('ma', 'card', { studentId: st.id })).data.guests.length === 0, '取消後家長端不再顯示');
   // 用完的卡：取消後恢復；不適用的卡只有管理員能指定
-  x = await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: 10 }); ok(x.data.remain === 0 && g.all('SELECT status FROM cards')[0].status === '用完', '剛好扣完');
+  x = await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: 10 }); ok(x.data.remain === 0 && g.all('SELECT status FROM cards WHERE id=?', card.id)[0].status === '用完', '剛好扣完');
   await c('boss', 'a.sessionSave', { id: S, date: ses[1].date, start: '19:00', end: '20:00', status: '停課', force: true });
-  ok(await remain() === 10 && g.all('SELECT status FROM cards')[0].status === '啟用' && /停課/.test((await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id })).error), '停課自動退回代扣，停課的課不能代扣');
+  ok(await remain() === 10 && g.all('SELECT status FROM cards WHERE id=?', card.id)[0].status === '啟用' && /停課/.test((await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id })).error), '停課自動退回代扣，停課的課不能代扣');
   const S2 = ses[2].id; await c('boss', 'a.cardSave', { id: card.id, remain: 10, courses: [c2], studentIds: [st.id] });
   ok(!(await c('boss', 'a.guestSave', { sessionId: S2, studentId: st.id })).ok && !(await c('tea', 'a.guestSave', { sessionId: S2, studentId: st.id, cardId: card.id, anyCard: true })).ok, '卡片不適用這門課：不會自動扣，老師也不能硬扣');
-  x = await c('boss', 'a.guestSave', { sessionId: S2, studentId: st.id, cardId: card.id, anyCard: true }); ok(x.ok && g.all('SELECT remain FROM cards')[0].remain === 9, '管理員可指定其他卡代扣');
-  ok((await c('tea', 'a.guestSave', { id: x.data.id, people: 2 })).data.cardId === card.id && g.all('SELECT remain FROM cards')[0].remain === 8, '改人數時沿用原本那張卡');
+  x = await c('boss', 'a.guestSave', { sessionId: S2, studentId: st.id, cardId: card.id, anyCard: true }); ok(x.ok && g.all('SELECT remain FROM cards WHERE id=?', card.id)[0].remain === 9, '管理員可指定其他卡代扣');
+  ok((await c('tea', 'a.guestSave', { id: x.data.id, people: 2 })).data.cardId === card.id && g.all('SELECT remain FROM cards WHERE id=?', card.id)[0].remain === 8, '改人數時沿用原本那張卡');
   ok(!(await c('boss', 'a.studentRemove', { id: st.id })).ok && (await c('boss', 'a.studentRemove', { id: st.id, mergeInto: s2.id })).ok && g.all("SELECT 1 FROM guests WHERE student_id=? AND status='有效'", s2.id).length === 1, '合併學生時代扣紀錄一起搬');
   ok(g.all("SELECT summary FROM audit WHERE action IN ('a.guestSave','a.guestDelete')").some(k => /小安 2 人扣 2 堂.*→ 3 人扣 3 堂|2 人扣 2 堂.*→ 3 人扣 3 堂/.test(k.summary)), '操作紀錄寫出修改前後');
   ok((await c('boss', 'a.resetData', { confirm: '清除', groups: ['money'] })).ok && g.all('SELECT 1 FROM guests WHERE deduct>0').length === 0 && (await c('boss', 'a.resetData', { confirm: '清除', groups: ['attend'] })).ok && g.all('SELECT 1 FROM guests').length === 0, '清除測試資料時一併處理');

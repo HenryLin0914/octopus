@@ -776,11 +776,12 @@ async function guestDialog(sessionId, i, d, studentId, g, refresh) {
   let seq = 0;
   const cards = async sid => {
     const my = ++seq; if (!sid) { sel.innerHTML = '<option value="">請先選擇學生</option>'; return; }
+    sel.innerHTML = '<option value="">讀取中…</option>'; // 換人後先清掉前一位的卡
     let r; try { r = await api('a.guestInfo', { sessionId, studentId: sid }); } catch (err) { return toast(err.message, true); }
     if (my !== seq) return; // 很快換了另一位學生：丟掉較早的結果
     const op = (k, any) => `<option value="${esc(k.id)}" ${any ? 'data-any="1"' : ''} ${g && k.id === g.cardId ? 'selected' : ''}>${esc(k.label)}｜剩 ${k.remain} 堂</option>`;
     const known = g && [...r.cards, ...r.other].some(k => k.id === g.cardId);
-    sel.innerHTML = (g ? (known ? '' : `<option value="" selected>${esc(g.card || '原本的卡')}（目前）</option>`) : r.cards.length ? '<option value="">自動（依平常的扣卡順序）</option>' : `<option value="">${r.other.length ? '沒有適用這門課的卡，請選一張' : '沒有可用的堂數，請先儲值'}</option>`)
+    sel.innerHTML = (g ? (known ? '' : `<option value="" selected>${esc(g.card || '原本的卡')}（目前，不換卡）</option>`) : r.cards.length ? '<option value="">自動（依平常的扣卡順序）</option>' : `<option value="">${r.other.length ? '沒有適用這門課的卡，請選一張' : '沒有可用的堂數，請先儲值'}</option>`)
       + (r.cards.length ? `<optgroup label="適用這門課">${r.cards.map(k => op(k)).join('')}</optgroup>` : '') + (r.other.length ? `<optgroup label="其他上課卡（不限這門課）">${r.other.map(k => op(k, true)).join('')}</optgroup>` : '');
   };
   ppl.addEventListener('input', total); if (who) who.addEventListener('change', () => cards(who.value)); total(); await cards(g ? g.studentId : studentId);
