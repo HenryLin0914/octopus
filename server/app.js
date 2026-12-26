@@ -446,9 +446,9 @@ export function createApp(opts = {}) {
   /** 課程時間、星期或期間變動後：未來、未點名、非手動調整的場次跟著更新 */
   function syncCourseSessions(c) {
     const t = today(), days = courseDays(c);
-    all("SELECT s.* FROM sessions s WHERE s.course_id=? AND s.manual=0 AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status<>'取消') AND NOT EXISTS(SELECT 1 FROM guests g WHERE g.session_id=s.id AND g.status='有效') AND NOT EXISTS(SELECT 1 FROM leaves l WHERE l.session_id=s.id)", c.id).forEach(s => {
+    all("SELECT s.* FROM sessions s WHERE s.course_id=? AND s.manual=0 AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status<>'取消') AND NOT EXISTS(SELECT 1 FROM leaves l WHERE l.session_id=s.id)", c.id).forEach(s => {
       const outside = (c.date_from && s.date < c.date_from) || (c.date_to && s.date > c.date_to);
-      if (outside || (s.date >= t && (c.status !== '啟用' || !days.includes(weekday(s.date))))) run('DELETE FROM sessions WHERE id=?', s.id);
+      if (outside || (s.date >= t && (c.status !== '啟用' || !days.includes(weekday(s.date))))) { if (!get("SELECT 1 x FROM guests WHERE session_id=? AND status='有效'", s.id)) run('DELETE FROM sessions WHERE id=?', s.id); } // 有朋友代扣的場次不刪，時間照樣更新
       else if (s.date >= t) run('UPDATE sessions SET start=?, end=? WHERE id=?', c.start, c.end, s.id);
     });
   }
@@ -458,7 +458,7 @@ export function createApp(opts = {}) {
     if (dataDir !== ':memory:') {
       const dir = path.join(dataDir, 'backups'); fs.mkdirSync(dir, { recursive: true });
       const f = path.join(dir, today() + '.db');
-      if (!fs.existsSync(f)) { db.exec("VACUUM INTO '" + f.replace(/'/g, "''") + "'"); fs.readdirSync(dir).sort().slice(0, -14).forEach(x => fs.unlinkSync(path.join(dir, x))); }
+      if (!fs.existsSync(f)) { db.exec("VACUUM INTO '" + f.replace(/'/g, "''") + "'"); fs.readdirSync(dir).filter(x => /^\d{4}-\d{2}-\d{2}\.db$/.test(x)).sort().slice(0, -14).forEach(x => fs.unlinkSync(path.join(dir, x))); }
     }
   }
 
@@ -1424,7 +1424,7 @@ export function createApp(opts = {}) {
     'a.dayOff'(b) {
       const date = nd(b.date);
       if (!date) throw new Error('日期不正確');
-      const list = all("SELECT s.* FROM sessions s WHERE s.date=? AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status IN ('出席','缺席')) AND NOT EXISTS(SELECT 1 FROM guests g WHERE g.session_id=s.id AND g.status='有效')", date);
+      const list = all("SELECT s.* FROM sessions s WHERE s.date=? AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status IN ('出席','缺席'))", date); // 只有預先代扣朋友、還沒點名的課也要停，代扣的堂數會自動退回
       let notified = 0; const postponed = [];
       list.forEach(x => { const r = API['a.sessionSave']({ id: x.id, date: x.date, start: x.start, end: x.end, teacher: x.teacher, room: x.room, status: '停課', note: str(b.reason) || x.note, postpone: !!b.postpone, notify: !!b.notify, force: true }); notified += r.notified; if (r.postponed) postponed.push(r.postponed); });
       return { stopped: list.length, notified, postponed: postponed.length };

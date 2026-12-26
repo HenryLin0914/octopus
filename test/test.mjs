@@ -715,6 +715,13 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   ok((await c('boss', 'a.student', { id: st.id })).data.guests.length === 1 && /改備註/.test((await c('boss', 'a.export', { table: 'guests' })).data.csv), '學生明細與匯出都有代扣');
   ok(/不能刪除/.test((await c('boss', 'a.sessionDelete', { id: S })).error) && /不能刪除/.test((await c('boss', 'a.courseDelete', { id: c1 })).error), '有代扣的場次與課程不能直接刪除');
   await c('boss', 'a.courseSave', { id: c1, name: '街舞', weekdays: [], start: '19:00', end: '20:00' }); ok(!!g.all('SELECT 1 FROM sessions WHERE id=?', S).length, '改課程時間不會刪掉有代扣的場次');
+  { const f = g.all('SELECT * FROM sessions WHERE course_id=? AND date>? ORDER BY date', c1, today())[3], day = [1, 2, 3, 4, 5, 6, 0]; const before = await remain();
+    if (f) { await c('boss', 'a.guestSave', { sessionId: f.id, studentId: st.id, people: 1 }); }
+    const c3 = (await c('boss', 'a.courseSave', { name: '爵士', weekdays: day, start: '08:00', end: '09:00' })).data.id, fs3 = g.all('SELECT * FROM sessions WHERE course_id=? AND date>? ORDER BY date', c3, today()), a = fs3[2];
+    const r0 = await remain(); await c('boss', 'a.guestSave', { sessionId: a.id, studentId: st.id, people: 2 }); await c('boss', 'a.courseSave', { id: c3, name: '爵士', weekdays: day, start: '07:00', end: '08:00', force: true });
+    ok(g.all('SELECT start FROM sessions WHERE id=?', a.id)[0].start === '07:00' && await remain() === r0 - 2, '課程改時間：有預先代扣的場次時間跟著更新，代扣保留');
+    await c('boss', 'a.dayOff', { date: a.date, reason: '颱風' }); ok(g.all('SELECT status FROM sessions WHERE id=?', a.id)[0].status === '停課' && await remain() === r0, '整天停課：只有預先代扣的課也會停，並退回堂數');
+    if (f) { const q = g.all("SELECT id FROM guests WHERE session_id=? AND status='有效'", f.id)[0]; if (q) await c('boss', 'a.guestDelete', { id: q.id }); } ok(await remain() === before, '還原後堂數一致'); }
   ok((await c('boss', 'a.guestDelete', { id: gid })).data.refunded === 3 && await remain() === 10 && !(await c('boss', 'a.guestDelete', { id: gid })).ok && await remain() === 10, '取消代扣退回堂數，不會重複退');
   ok((await c('ma', 'card', { studentId: st.id })).data.guests.length === 0, '取消後家長端不再顯示');
   // 用完的卡：取消後恢復；不適用的卡只有管理員能指定
