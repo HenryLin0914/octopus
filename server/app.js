@@ -108,6 +108,8 @@ export function createApp(opts = {}) {
     db.exec(`CREATE TABLE IF NOT EXISTS rm_pages(id TEXT PRIMARY KEY, name TEXT, sort INTEGER DEFAULT 0, cols INTEGER DEFAULT 3, rows INTEGER DEFAULT 2, image TEXT DEFAULT '', cells TEXT DEFAULT '[]');
       CREATE TABLE IF NOT EXISTS replies(id TEXT PRIMARY KEY, name TEXT, keywords TEXT DEFAULT '', text TEXT DEFAULT '', images TEXT DEFAULT '[]', buttons TEXT DEFAULT '[]', sort INTEGER DEFAULT 0);`);
     db.exec('CREATE TABLE IF NOT EXISTS session_skips(id TEXT PRIMARY KEY)'); // 已刪除的固定場次，不再自動排回來
+    // 朋友代扣：學員帶朋友來上課，堂數扣在學員自己的卡上。獨立於 attendance，學員本人的出席率不受影響
+    db.exec("CREATE TABLE IF NOT EXISTS guests(id TEXT PRIMARY KEY, session_id TEXT, student_id TEXT, people INTEGER DEFAULT 1, deduct INTEGER DEFAULT 0, card_id TEXT DEFAULT '', note TEXT DEFAULT '', operator TEXT DEFAULT '', time TEXT, status TEXT DEFAULT '有效'); CREATE INDEX IF NOT EXISTS ix_guests_sess ON guests(session_id); CREATE INDEX IF NOT EXISTS ix_guests_stu ON guests(student_id);");
     db.exec("CREATE TABLE IF NOT EXISTS makeups(id TEXT PRIMARY KEY, student_id TEXT, session_id TEXT, from_session_id TEXT DEFAULT '', created_at TEXT, by_name TEXT)");
   }
   const all = (sql, ...a) => db.prepare(sql).all(...a);
@@ -155,7 +157,7 @@ export function createApp(opts = {}) {
   /** 推播類別（依訊息標題判斷），用來統計每一類用掉多少則 */
   const PUSH_CATS = [[/已報到/, '報到通知', '報到推播'], [/^🔔/, '堂數不足提醒', '低堂數推播'], [/^📝 已收到/, '請假確認（家長）', '請假推播'], [/^📝 請假通知/, '請假通知（管理員）', '請假通知管理員'],
     [/^🎫/, '儲值通知', '儲值推播'], [/^💬 家長諮詢/, '家長諮詢（管理員）', '諮詢通知管理員'], [/^📝 線上報名/, '報名申請（管理員）', '報名推播'], [/報名成功|^報名結果/, '報名結果（家長）', '報名推播'],
-    [/^🏠 (教室租借|租借取消)/, '租借通知（管理員）', '租借推播'], [/^🏠/, '租借通知（租借人）', '租借推播'], [/停課通知|調課通知|加課通知|恢復上課|老師的話/, '課程異動通知', ''], [/^📌/, '補課通知', ''], [/^🎬/, '新影片通知', ''], [/推播測試/, '推播測試', '']];
+    [/^🏠 (教室租借|租借取消)/, '租借通知（管理員）', '租借推播'], [/^🏠/, '租借通知（租借人）', '租借推播'], [/停課通知|調課通知|加課通知|恢復上課|老師的話/, '課程異動通知', ''], [/^📌/, '補課通知', ''], [/^🤝/, '朋友代扣通知', ''], [/^🎬/, '新影片通知', ''], [/推播測試/, '推播測試', '']];
   const catOf = alt => (PUSH_CATS.find(c => c[0].test(alt || '')) || [0, '其他'])[1];
   const pushLog = []; // 最近 40 次發送結果（重啟後清空），給「推播檢查」看
   let outbox = [];
@@ -319,7 +321,32 @@ export function createApp(opts = {}) {
     return { status, deduct, remain, note, cardId };
   }
   /** 停課／刪除場次：這堂已點的名全部取消，扣掉的堂數退回原卡 */
-  const refundSession = (sess, why) => all("SELECT student_id id FROM attendance WHERE session_id=? AND status<>'取消'", sess.id).forEach(r => recordAttendance(sess, r.id, '取消', '後台', why, false));
+  const refundSession = (sess, why) => {
+    all("SELECT student_id id FROM attendance WHERE session_id=? AND status<>'取消'", sess.id).forEach(r => recordAttendance(sess, r.id, '取消', '後台', why, false));
+    all("SELECT * FROM guests WHERE session_id=? AND status='有效'", sess.id).forEach(g => guestCancel(g, why));
+  };
+
+  /* ---------- 朋友代扣 ---------- */
+  const guestRefund = g => { if (g.deduct > 0 && g.card_id) run("UPDATE cards SET remain=remain+?, status=CASE WHEN status='用完' THEN '啟用' ELSE status END WHERE id=?", g.deduct, g.card_id); };
+  /** 取消代扣：堂數退回原卡，紀錄留著（狀態改為取消） */
+  function guestCancel(g, by) { guestRefund(g); run("UPDATE guests SET status='取消', operator=? WHERE id=?", (g.operator ? g.operator + '；' : '') + now() + ' 由 ' + by + ' 取消', g.id); }
+  /** 從指定的卡（沒指定就依平常的扣卡順序）扣 need 堂；扣不到直接報錯，不留下沒扣堂的代扣 */
+  function guestCharge(sid, need, courseId, cardId, any) {
+    let card;
+    if (cardId) {
+      card = validCards(sid, any ? '' : courseId).find(c => c.id === cardId);
+      if (!card) throw new Error('這張卡不適用這門課，或已經不能使用');
+      if (card.remain < need) throw new Error('這張卡只剩 ' + card.remain + ' 堂，不夠扣 ' + need + ' 堂');
+    } else {
+      card = pickCard(sid, need, courseId);
+      if (!card) throw new Error(totalRemain(sid, courseId) > 0 ? '沒有一張卡夠扣 ' + need + ' 堂，請減少人數、分次代扣，或先儲值' : totalRemain(sid) > 0 ? '沒有適用這門課的上課卡，請指定要扣哪一張卡' : '沒有可用的堂數，請先儲值');
+    }
+    const left = card.remain - need;
+    run('UPDATE cards SET remain=?, status=? WHERE id=?', left, left <= 0 ? '用完' : '啟用', card.id);
+    return card.id;
+  }
+  /** 某位學生的代扣紀錄（家長端與後台學生明細共用） */
+  const guestsOf = (sid, limit) => all("SELECT g.id,g.people,g.deduct,g.note,g.time,s.id sessionId,s.date,s.start,COALESCE(c.name,s.course_id) course,COALESCE(k.plan_name,'') card FROM guests g JOIN sessions s ON s.id=g.session_id LEFT JOIN courses c ON c.id=s.course_id LEFT JOIN cards k ON k.id=g.card_id WHERE g.student_id=? AND g.status='有效' ORDER BY s.date DESC, s.start DESC, g.time DESC LIMIT ?", sid, limit);
   /** 通知與畫面上顯示的剩餘堂數：扣的是不適用這門課的卡（管理員指定）時，顯示那張卡剩幾堂，不顯示「這門課 0 堂」 */
   function shownRemain(sid, courseId, cardId) {
     const card = cardId ? get('SELECT * FROM cards WHERE id=?', cardId) : null;
@@ -419,7 +446,7 @@ export function createApp(opts = {}) {
   /** 課程時間、星期或期間變動後：未來、未點名、非手動調整的場次跟著更新 */
   function syncCourseSessions(c) {
     const t = today(), days = courseDays(c);
-    all("SELECT s.* FROM sessions s WHERE s.course_id=? AND s.manual=0 AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status<>'取消') AND NOT EXISTS(SELECT 1 FROM leaves l WHERE l.session_id=s.id)", c.id).forEach(s => {
+    all("SELECT s.* FROM sessions s WHERE s.course_id=? AND s.manual=0 AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status<>'取消') AND NOT EXISTS(SELECT 1 FROM guests g WHERE g.session_id=s.id AND g.status='有效') AND NOT EXISTS(SELECT 1 FROM leaves l WHERE l.session_id=s.id)", c.id).forEach(s => {
       const outside = (c.date_from && s.date < c.date_from) || (c.date_to && s.date > c.date_to);
       if (outside || (s.date >= t && (c.status !== '啟用' || !days.includes(weekday(s.date))))) run('DELETE FROM sessions WHERE id=?', s.id);
       else if (s.date >= t) run('UPDATE sessions SET start=?, end=? WHERE id=?', c.start, c.end, s.id);
@@ -506,7 +533,7 @@ export function createApp(opts = {}) {
     run("INSERT OR IGNORE INTO meta VALUES('family_backfill','1')");
   }
   /** 上課卡共用時，每位學生各用了幾堂 */
-  const cardUsage = cardId => all("SELECT st.name, SUM(a.deduct) n FROM attendance a JOIN students st ON st.id=a.student_id WHERE a.card_id=? AND a.status<>'取消' AND a.deduct>0 GROUP BY a.student_id ORDER BY st.id", cardId);
+  const cardUsage = cardId => all("SELECT st.name, SUM(u.deduct) n FROM (SELECT student_id,deduct FROM attendance WHERE card_id=? AND status<>'取消' AND deduct>0 UNION ALL SELECT student_id,deduct FROM guests WHERE card_id=? AND status='有效' AND deduct>0) u JOIN students st ON st.id=u.student_id GROUP BY u.student_id ORDER BY st.id", cardId, cardId);
   const studentBrief = s => {
     const coming = all("SELECT s.* FROM sessions s WHERE s.date>=? AND s.status='正常' AND (s.course_id IN (SELECT course_id FROM enrollments WHERE student_id=?) OR s.id IN (SELECT session_id FROM makeups WHERE student_id=?)) ORDER BY s.date,s.start LIMIT 8", today(), s.id, s.id)
       .filter(x => toDate(x.date, x.end) > new Date() && !['請假'].includes((activeRecord(x.id, s.id) || {}).status)), next = coming[0];
@@ -534,7 +561,7 @@ export function createApp(opts = {}) {
   const MENU_LOOK = { checkin: ['qr', '掃教室 QR Code'], card: ['ticket', '剩餘堂數・儲值'], schedule: ['calendar', '課表・報名'], leave: ['file', '線上請假・紀錄'], attendance: ['check', '出席・請假・缺席'], video: ['play', '上課與成果影片'], rent: ['building', '查時段・線上預約'], bind: ['link', '輸入綁定碼'], home: ['home', ''] };
   const RESET_GROUPS = [
     { key: 'money', name: '帳務與上課卡', note: '儲值紀錄、上課卡與剩餘堂數（學生的堂數會歸零）', tables: ['topups', 'cards', 'card_students'] },
-    { key: 'attend', name: '出席、請假、補課紀錄', note: '報到與點名紀錄、請假單、補課安排', tables: ['attendance', 'leaves', 'makeups'] },
+    { key: 'attend', name: '出席、請假、補課紀錄', note: '報到與點名紀錄、朋友代扣、請假單、補課安排', tables: ['attendance', 'guests', 'leaves', 'makeups'] },
     { key: 'signup', name: '線上報名申請', note: '家長送出的報名申請（已加入課程的名單不受影響）', tables: ['signups'] },
     { key: 'rent', name: '教室租借預約', note: '所有預約紀錄（教室、開放規則、標籤不受影響）', tables: ['bookings'] }];
   const MENU_THEMES = ['pink', 'warm', 'green', 'blue', 'dark'];
@@ -602,6 +629,9 @@ export function createApp(opts = {}) {
     'a.markMany': ['出席', b => r => `${A_sl(b.sessionId)}｜加入報到：${A_names(b.studentIds)}${r.noCard ? `（${r.noCard} 人沒有可扣的卡）` : ''}${r.added ? `，${r.added} 人加入固定名單` : ''}`],
     'a.attCard': ['出席', b => { const old = (activeRecord(b.sessionId, b.studentId) || {}).card_id; return () => old ? `${A_sl(b.sessionId)}｜${A_sn(b.studentId)} 改扣卡：${A_card(old)} → ${A_card(b.cardId)}` : `${A_sl(b.sessionId)}｜${A_sn(b.studentId)} 補扣堂：${A_card(b.cardId)}`; }],
     'a.close': ['出席', b => { const x = sessRow(b.sessionId), names = x ? all("SELECT s.id,s.name FROM enrollments e JOIN students s ON s.id=e.student_id WHERE e.course_id=? AND s.status='在學'", x.course_id).filter(k => !activeRecord(b.sessionId, k.id)).map(k => k.name).join('、') : ''; return r => `${A_sl(b.sessionId)}｜結算，${r.absent} 人記為缺席${names ? '：' + names : ''}${r.absent && cfgOn('缺席扣堂') ? '（依設定扣堂）' : ''}`; }],
+    'a.guestSave': ['出席', b => { const o = b.id ? get('SELECT * FROM guests WHERE id=?', b.id) : null, old = o && `${o.people} 人扣 ${o.deduct} 堂${o.note ? '，備註：' + o.note : ''}`;
+      return r => { const cur = `${r.people} 人扣 ${r.deduct} 堂（${A_card(r.cardId)}）${r.note ? '，備註：' + r.note : ''}`; return `${A_sl(o ? o.session_id : b.sessionId)}｜${o ? '修改朋友代扣' : '朋友代扣'}：${A_sn(o ? o.student_id : b.studentId)} ${o ? old + ' → ' : ''}${cur}`; }; }],
+    'a.guestDelete': ['出席', b => { const g = get('SELECT * FROM guests WHERE id=?', b.id) || {}; return `${A_sl(g.session_id)}｜取消朋友代扣：${A_sn(g.student_id)} ${g.people || 0} 人，退回 ${g.deduct || 0} 堂（${A_card(g.card_id)}）${g.note ? '，備註：' + g.note : ''}`; }],
     checkin: ['出席', b => r => `${A_sl(b.sessionId)}｜${A_sn(b.studentId)} 線上報到${r.dup ? '（已報到過）' : r.deduct ? `，扣 ${r.deduct} 堂（${A_card(r.cardId)}）` : '，未扣堂'}`],
     leave: ['出席', b => `${A_sl(b.sessionId)}｜${A_sn(b.studentId)} 線上請假${b.reason ? '：' + str(b.reason, 60) : ''}`],
     'a.makeupSave': ['出席', b => `安排補課：${A_sn(b.studentId)} → ${A_sl(b.sessionId)}${b.fromSessionId ? '（原 ' + A_sl(b.fromSessionId) + '）' : ''}`],
@@ -689,14 +719,14 @@ export function createApp(opts = {}) {
         id: c.id, plan: c.plan_name, total: c.total, remain: c.remain, buy: c.bought, expire: c.expire, status: c.status, scope: scopeText(c.courses), scoped: !!c.courses,
         shared: all('SELECT s.name FROM card_students cs JOIN students s ON s.id=cs.student_id WHERE cs.card_id=? AND cs.student_id<>?', c.id, b.studentId).map(r => r.name), usage: cardUsage(c.id) }));
       const topups = all('SELECT time,plan_name plan,lessons,amount FROM topups WHERE student_id=? ORDER BY time DESC LIMIT 10', b.studentId);
-      return { remain: totalRemain(b.studentId), cards, topups };
+      return { remain: totalRemain(b.studentId), cards, topups, guests: guestsOf(b.studentId, 20) };
     },
     attendance(b, user) {
       assertOwns(user, b.studentId);
       const list = all("SELECT a.status,a.deduct,a.method,a.time,s.date,s.start,COALESCE(c.name,s.course_id) course FROM attendance a JOIN sessions s ON s.id=a.session_id LEFT JOIN courses c ON c.id=s.course_id WHERE a.student_id=? AND a.status<>'取消' ORDER BY s.date DESC, s.start DESC LIMIT 60", b.studentId);
       const count = { '出席': 0, '請假': 0, '缺席': 0 };
       list.forEach(r => { if (count[r.status] !== undefined) count[r.status]++; });
-      return { list, count };
+      return { list, count, guests: guestsOf(b.studentId, 60) };
     },
     schedule(b, user) {
       assertOwns(user, b.studentId);
@@ -899,7 +929,8 @@ export function createApp(opts = {}) {
         return s && { id, name: s.name, status: r ? r.status : '', method: r ? r.method : '', note: r ? r.note : '', remain: fit.reduce((n, c) => n + c.remain, 0), other: totalRemain(id) - fit.reduce((n, c) => n + c.remain, 0),
           deduct: r ? r.deduct : 0, cardId: r ? r.card_id : '', card: used ? cardLabel(used) : '', cards: fit.map(c => ({ id: c.id, label: cardLabel(c), remain: c.remain })), oc: validCards(id).filter(c => !fit.some(f => f.id === c.id)).map(c => ({ id: c.id, label: cardLabel(c), remain: c.remain })), makeup: mk.includes(id), fixed: fixedN > ids.indexOf(id), makeupAt: m ? m.date.slice(5).replace('-', '/') + ' ' + m.start : '' }; }).filter(Boolean);
       const inf = sessionInfo(sess);
-      return { info: inf, list, rules: { deduct: inf.deduct, leave: cfgOn('請假扣堂'), absent: cfgOn('缺席扣堂') } };
+      const guests = all("SELECT * FROM guests WHERE session_id=? AND status='有效' ORDER BY time, rowid", sess.id).map(g => ({ id: g.id, studentId: g.student_id, name: (student(g.student_id) || {}).name || g.student_id, people: g.people, deduct: g.deduct, cardId: g.card_id, card: A_card(g.card_id), note: g.note, operator: g.operator, time: g.time }));
+      return { info: inf, list, guests, rules: { deduct: inf.deduct, leave: cfgOn('請假扣堂'), absent: cfgOn('缺席扣堂') } };
     },
     'a.mark'(b, user) {
       const sess = sessRow(b.sessionId);
@@ -912,6 +943,45 @@ export function createApp(opts = {}) {
         if (last) run('UPDATE attendance SET note=? WHERE id=?', (last.note ? last.note + '；' : '') + '移出這堂', last.id);
       }
       return r;
+    },
+    /** 朋友代扣：這位學生有哪些卡可以扣 */
+    'a.guestInfo'(b, user) {
+      const sess = sessRow(b.sessionId);
+      if (!sess || !student(b.studentId)) throw new Error('找不到學生或場次');
+      const out = c => ({ id: c.id, label: cardLabel(c), remain: c.remain }), fit = validCards(b.studentId, sess.course_id);
+      return { cards: fit.map(out), other: user.admin.role === 'owner' ? validCards(b.studentId).filter(c => !fit.some(f => f.id === c.id)).map(out) : [] };
+    },
+    /** 新增或修改朋友代扣：學員帶朋友來上課，扣學員自己的卡。備註家長看得到 */
+    'a.guestSave'(b, user) {
+      const by = user.admin.name || user.name, old = b.id ? get("SELECT * FROM guests WHERE id=? AND status='有效'", b.id) : null;
+      if (b.id && !old) throw new Error('找不到這筆代扣，可能已經取消了');
+      const sess = sessRow(old ? old.session_id : b.sessionId), stu = student(old ? old.student_id : b.studentId);
+      if (!sess) throw new Error('找不到場次');
+      if (!stu) throw new Error('請選擇要扣誰的堂數');
+      if (sess.status === '停課') throw new Error('這堂課已停課');
+      const people = Number(b.people ?? (old ? old.people : 1));
+      if (!Number.isInteger(people) || people < 1 || people > 20) throw new Error('朋友人數請填 1 到 20');
+      const info = sessionInfo(sess), note = str(b.note ?? (old ? old.note : ''), 200), any = !!b.anyCard && user.admin.role === 'owner', want = str(b.cardId, 40);
+      if (!old && stu.status === '停用') throw new Error('這位學生已停用');
+      let id = old ? old.id : uid('G'), deduct = old ? old.deduct : 0, cardId = old ? old.card_id : '';
+      if (!old || people !== old.people || (want && want !== old.card_id)) { // 只改備註時不動堂數
+        if (old) guestRefund(old);
+        deduct = people * info.deduct;
+        const keep = old && !want && validCards(stu.id).some(c => c.id === old.card_id && c.remain >= deduct); // 只改人數：盡量扣原本那張
+        cardId = guestCharge(stu.id, deduct, sess.course_id, keep ? old.card_id : want, any || keep || (old && want === old.card_id));
+      }
+      if (old) run('UPDATE guests SET people=?, deduct=?, card_id=?, note=? WHERE id=?', people, deduct, cardId, note, id);
+      else run('INSERT INTO guests(id,session_id,student_id,people,deduct,card_id,note,operator,time) VALUES(?,?,?,?,?,?,?,?,?)', id, sess.id, stu.id, people, deduct, cardId, note, by, now());
+      const remain = shownRemain(stu.id, info.courseId, cardId), card = get('SELECT * FROM cards WHERE id=?', cardId), to = b.notify ? parentsOf(stu.id) : [];
+      if (to.length) pushMsg(to, flexMsg('🤝 朋友代扣｜' + stu.name + ' 扣 ' + deduct + ' 堂，剩餘 ' + remain + ' 堂', [flexBubble({ color: C.INFO, title: old ? '朋友代扣（已更新）' : '朋友代扣', name: stu.name,
+        rows: [['課程', info.course], ['時間', whenOf(info)], ['朋友', people + ' 人'], ['扣堂', (card ? cardLabel(card) + ' ' : '') + '扣 ' + deduct + ' 堂']], big: { label: '剩餘堂數', value: remain, unit: '堂' }, note: note ? '備註：' + note : '', noteColor: C.INK, btn: ['查看上課卡', 'card'] })]));
+      return { id, people, deduct, cardId, note, remain, notified: to.length };
+    },
+    'a.guestDelete'(b, user) {
+      const g = get("SELECT * FROM guests WHERE id=? AND status='有效'", b.id);
+      if (!g) throw new Error('找不到這筆代扣，可能已經取消了');
+      guestCancel(g, user.admin.name || user.name);
+      return { refunded: g.deduct };
     },
     /** 這筆出席改扣另一張卡（退回原本那張、改扣指定的那張） */
     'a.attCard'(b, user) {
@@ -1134,9 +1204,11 @@ export function createApp(opts = {}) {
       const count = list => { const o = { 出席: 0, 請假: 0, 缺席: 0, deduct: 0 }; list.forEach(r => { if (r.status in o) o[r.status]++; o.deduct += r.deduct || 0; }); const n = o.出席 + o.請假 + o.缺席; return { ...o, total: n, rate: n ? Math.round(o.出席 / n * 100) : null }; };
       const by = new Map();
       rows.forEach(r => { if (!by.has(r.sid)) by.set(r.sid, []); by.get(r.sid).push(r); });
-      return { month, total: count(rows), truncated: rows.length > 600, rows: rows.slice(0, 600),
+      const gq = cond.slice(1).map(x => x.replace('a.student_id', 'g.student_id')).join(' AND ');
+      const guests = all(`SELECT g.id,g.student_id sid,st.name student,g.people,g.deduct,g.note,g.operator,s.id sessionId,s.date,s.start,COALESCE(c.name,s.course_id) course FROM guests g JOIN sessions s ON s.id=g.session_id LEFT JOIN students st ON st.id=g.student_id LEFT JOIN courses c ON c.id=s.course_id WHERE g.status='有效' AND ${gq} ORDER BY s.date DESC, s.start DESC, g.time DESC`, ...args);
+      return { month, total: count(rows), guests, truncated: rows.length > 600, rows: rows.slice(0, 600),
         students: [...by].map(([id, list]) => ({ id, name: list[0].student || id, ...count(list) })).sort((x, y) => (x.rate ?? 101) - (y.rate ?? 101) || y.total - x.total),
-        months: [...new Set([today().slice(0, 7), ...all("SELECT DISTINCT substr(s.date,1,7) m FROM attendance a JOIN sessions s ON s.id=a.session_id WHERE a.status<>'取消' ORDER BY m DESC LIMIT 36").map(r => r.m)])].sort().reverse() };
+        months: [...new Set([today().slice(0, 7), ...all("SELECT DISTINCT substr(s.date,1,7) m FROM attendance a JOIN sessions s ON s.id=a.session_id WHERE a.status<>'取消' UNION SELECT DISTINCT substr(s.date,1,7) m FROM guests g JOIN sessions s ON s.id=g.session_id WHERE g.status='有效' ORDER BY m DESC LIMIT 36").map(r => r.m)])].sort().reverse() };
     },
     'a.leaves'() { // 家長線上請假＋老師在點名單標的請假
       return all("SELECT a.id,a.student_id sid,a.session_id sessionId,(SELECT s2.date||' '||s2.start FROM makeups m JOIN sessions s2 ON s2.id=m.session_id WHERE m.student_id=a.student_id AND m.from_session_id=a.session_id) makeup,st.name student,COALESCE(l.reason,'') reason,'已登記' status,COALESCE(l.applied_at,a.time) applied,COALESCE(l.by_name,a.operator,'') by,s.date,s.start,COALESCE(c.name,s.course_id) course FROM attendance a JOIN sessions s ON s.id=a.session_id JOIN students st ON st.id=a.student_id LEFT JOIN leaves l ON l.student_id=a.student_id AND l.session_id=a.session_id LEFT JOIN courses c ON c.id=s.course_id WHERE a.status='請假' AND s.date>=? GROUP BY a.id ORDER BY s.date,s.start LIMIT 300", addDays(today(), -30));
@@ -1152,7 +1224,7 @@ export function createApp(opts = {}) {
         cards: all('SELECT c.* FROM cards c JOIN card_students cs ON cs.card_id=c.id WHERE cs.student_id=? ORDER BY c.bought DESC, c.id DESC', s.id).map(c => ({ ...c, scope: scopeText(c.courses), students: all('SELECT s.id,s.name FROM card_students cs JOIN students s ON s.id=cs.student_id WHERE cs.card_id=?', c.id), usage: cardUsage(c.id) })),
         famGap: famGap(s.id),
         family: siblingsOf(s.id).map(x => ({ id: x.id, name: x.name, remain: totalRemain(x.id), bound: get('SELECT COUNT(*) n FROM bindings WHERE student_id=?', x.id).n })),
-        topups: all('SELECT * FROM topups WHERE student_id=? ORDER BY time DESC LIMIT 20', s.id),
+        topups: all('SELECT * FROM topups WHERE student_id=? ORDER BY time DESC LIMIT 20', s.id), guests: guestsOf(s.id, 20),
         attendance: all("SELECT a.status,a.deduct,a.method,a.time,s.date,s.start,COALESCE(c.name,s.course_id) course FROM attendance a JOIN sessions s ON s.id=a.session_id LEFT JOIN courses c ON c.id=s.course_id WHERE a.student_id=? AND a.status<>'取消' ORDER BY s.date DESC, s.start DESC LIMIT 30", s.id) };
     },
     'a.studentSave'(b) {
@@ -1291,8 +1363,8 @@ export function createApp(opts = {}) {
     /** 刪除課程：沒有任何出席紀錄才能刪（有紀錄請改「停開」） */
     'a.courseDelete'(b) {
       if (!get('SELECT 1 x FROM courses WHERE id=?', b.id)) throw new Error('找不到課程');
-      if (get("SELECT 1 x FROM attendance a JOIN sessions s ON s.id=a.session_id WHERE s.course_id=? AND a.status IN ('出席','缺席')", b.id)) throw new Error('這門課已有出席紀錄，不能刪除，請改成「停開」');
-      all('SELECT * FROM sessions WHERE course_id=?', b.id).forEach(x => { refundSession(x, '系統（刪除課程退回）'); run('DELETE FROM attendance WHERE session_id=?', x.id); run('DELETE FROM leaves WHERE session_id=?', x.id); run('DELETE FROM makeups WHERE session_id=? OR from_session_id=?', x.id, x.id); });
+      if (get("SELECT 1 x FROM attendance a JOIN sessions s ON s.id=a.session_id WHERE s.course_id=? AND a.status IN ('出席','缺席')", b.id) || get("SELECT 1 x FROM guests g JOIN sessions s ON s.id=g.session_id WHERE s.course_id=? AND g.status='有效'", b.id)) throw new Error('這門課已有出席紀錄，不能刪除，請改成「停開」');
+      all('SELECT * FROM sessions WHERE course_id=?', b.id).forEach(x => { refundSession(x, '系統（刪除課程退回）'); run('DELETE FROM attendance WHERE session_id=?', x.id); run('DELETE FROM guests WHERE session_id=?', x.id); run('DELETE FROM leaves WHERE session_id=?', x.id); run('DELETE FROM makeups WHERE session_id=? OR from_session_id=?', x.id, x.id); });
       const n = Number(run('DELETE FROM sessions WHERE course_id=?', b.id).changes);
       run('DELETE FROM enrollments WHERE course_id=?', b.id); run('DELETE FROM session_skips WHERE id LIKE ?', b.id + '-%'); run('DELETE FROM courses WHERE id=?', b.id);
       return { deleted: true, sessions: n };
@@ -1343,7 +1415,7 @@ export function createApp(opts = {}) {
     'a.dayOff'(b) {
       const date = nd(b.date);
       if (!date) throw new Error('日期不正確');
-      const list = all("SELECT s.* FROM sessions s WHERE s.date=? AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status IN ('出席','缺席'))", date);
+      const list = all("SELECT s.* FROM sessions s WHERE s.date=? AND s.status='正常' AND NOT EXISTS(SELECT 1 FROM attendance a WHERE a.session_id=s.id AND a.status IN ('出席','缺席')) AND NOT EXISTS(SELECT 1 FROM guests g WHERE g.session_id=s.id AND g.status='有效')", date);
       let notified = 0; const postponed = [];
       list.forEach(x => { const r = API['a.sessionSave']({ id: x.id, date: x.date, start: x.start, end: x.end, teacher: x.teacher, room: x.room, status: '停課', note: str(b.reason) || x.note, postpone: !!b.postpone, notify: !!b.notify, force: true }); notified += r.notified; if (r.postponed) postponed.push(r.postponed); });
       return { stopped: list.length, notified, postponed: postponed.length };
@@ -1372,9 +1444,9 @@ export function createApp(opts = {}) {
     'a.sessionDelete'(b) {
       const x = sessRow(b.id);
       if (!x) throw new Error('找不到場次');
-      if (get("SELECT 1 x FROM attendance WHERE session_id=? AND status<>'取消' AND status<>'請假'", b.id)) throw new Error('這堂課已有出席紀錄，不能刪除。若是不上課請改用「停課」');
+      if (get("SELECT 1 x FROM attendance WHERE session_id=? AND status<>'取消' AND status<>'請假'", b.id) || get("SELECT 1 x FROM guests WHERE session_id=? AND status='有效'", b.id)) throw new Error('這堂課已有出席紀錄，不能刪除。若是不上課請改用「停課」');
       const notified = b.notify && x.status !== '停課' ? notifySession('停課', x, { ...x, status: '停課', note: str(b.reason) || '這堂課已取消' }) : 0;
-      refundSession(x, '系統（刪除場次退回）'); run('DELETE FROM leaves WHERE session_id=?', b.id); run('DELETE FROM makeups WHERE session_id=? OR from_session_id=?', b.id, b.id);
+      refundSession(x, '系統（刪除場次退回）'); run('DELETE FROM guests WHERE session_id=?', b.id); run('DELETE FROM leaves WHERE session_id=?', b.id); run('DELETE FROM makeups WHERE session_id=? OR from_session_id=?', b.id, b.id);
       run('DELETE FROM sessions WHERE id=?', b.id);
       if (!String(x.id).startsWith('X')) run('INSERT OR IGNORE INTO session_skips VALUES(?)', x.id); // 固定排課的場次：記下來，避免自動排回來
       const c = get('SELECT * FROM courses WHERE id=?', x.course_id); // 單次課程刪掉最後一堂，課程一起移除
@@ -1412,7 +1484,7 @@ export function createApp(opts = {}) {
     /** 單張卡的使用明細：哪一堂、誰、扣幾堂，以及當初的儲值紀錄 */
     'a.cardLog'(b) {
       if (!get('SELECT 1 x FROM cards WHERE id=?', b.id)) throw new Error('找不到上課卡');
-      return { uses: all("SELECT s.date,s.start,COALESCE(c.name,s.course_id) course,st.name,a.status,a.deduct,a.method FROM attendance a JOIN sessions s ON s.id=a.session_id LEFT JOIN courses c ON c.id=s.course_id JOIN students st ON st.id=a.student_id WHERE a.card_id=? AND a.status<>'取消' AND a.deduct>0 ORDER BY s.date DESC, s.start DESC LIMIT 100", b.id),
+      return { uses: all("SELECT s.date,s.start,COALESCE(c.name,s.course_id) course,st.name,a.status,a.deduct,a.method FROM attendance a JOIN sessions s ON s.id=a.session_id LEFT JOIN courses c ON c.id=s.course_id JOIN students st ON st.id=a.student_id WHERE a.card_id=? AND a.status<>'取消' AND a.deduct>0 UNION ALL SELECT s.date,s.start,COALESCE(c.name,s.course_id),st.name,'帶朋友 '||g.people||' 人',g.deduct,'代扣' FROM guests g JOIN sessions s ON s.id=g.session_id LEFT JOIN courses c ON c.id=s.course_id JOIN students st ON st.id=g.student_id WHERE g.card_id=? AND g.status='有效' AND g.deduct>0 ORDER BY 1 DESC, 2 DESC LIMIT 100", b.id, b.id),
         topup: get('SELECT time,amount,pay,operator,note FROM topups WHERE card_id=?', b.id) || null };
     },
     'a.videos'() { return all('SELECT * FROM videos ORDER BY date DESC, id DESC').map(v => ({ ...v, yt: ytId(v.url) })); },
@@ -1477,7 +1549,7 @@ export function createApp(opts = {}) {
       return { ok: true };
     },
     'a.export'(b) {
-      const T = { students: 'SELECT * FROM students', attendance: 'SELECT a.*,s.date,s.start,s.course_id FROM attendance a LEFT JOIN sessions s ON s.id=a.session_id', topups: 'SELECT * FROM topups', cards: "SELECT c.*,(SELECT GROUP_CONCAT(student_id) FROM card_students WHERE card_id=c.id) students FROM cards c", sessions: 'SELECT * FROM sessions', leaves: 'SELECT * FROM leaves', courses: 'SELECT * FROM courses', bindings: 'SELECT * FROM bindings' };
+      const T = { students: 'SELECT * FROM students', attendance: 'SELECT a.*,s.date,s.start,s.course_id FROM attendance a LEFT JOIN sessions s ON s.id=a.session_id', guests: 'SELECT g.*,st.name student,s.date,s.start,s.course_id FROM guests g LEFT JOIN students st ON st.id=g.student_id LEFT JOIN sessions s ON s.id=g.session_id', topups: 'SELECT * FROM topups', cards: "SELECT c.*,(SELECT GROUP_CONCAT(student_id) FROM card_students WHERE card_id=c.id) students FROM cards c", sessions: 'SELECT * FROM sessions', leaves: 'SELECT * FROM leaves', courses: 'SELECT * FROM courses', bindings: 'SELECT * FROM bindings' };
       if (!T[b.table]) throw new Error('沒有這個資料表');
       const rows = all(T[b.table]);
       const esc = v => { const s = String(v ?? ''); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; };
@@ -1519,7 +1591,7 @@ export function createApp(opts = {}) {
       const s = student(b.id); if (!s) throw new Error('找不到學生');
       const n = (sql, ...a) => get(sql, ...a).n;
       const data = { cards: n('SELECT COUNT(*) n FROM card_students WHERE student_id=?', s.id), topups: n('SELECT COUNT(*) n FROM topups WHERE student_id=?', s.id),
-        attend: n("SELECT COUNT(*) n FROM attendance WHERE student_id=? AND status<>'取消'", s.id), bindings: n('SELECT COUNT(*) n FROM bindings WHERE student_id=?', s.id),
+        attend: n("SELECT COUNT(*) n FROM attendance WHERE student_id=? AND status<>'取消'", s.id) + n("SELECT COUNT(*) n FROM guests WHERE student_id=? AND status='有效'", s.id), bindings: n('SELECT COUNT(*) n FROM bindings WHERE student_id=?', s.id),
         courses: n('SELECT COUNT(*) n FROM enrollments WHERE student_id=?', s.id), videos: n('SELECT COUNT(*) n FROM videos WHERE student_id=?', s.id) };
       const like = all("SELECT id,name,phone,status FROM students WHERE id<>? AND (name=? OR (phone<>'' AND phone=?)) ORDER BY status, id", s.id, s.name, s.phone || '#');
       return { id: s.id, name: s.name, data, empty: !data.cards && !data.topups && !data.attend && !data.videos, like };
@@ -1540,11 +1612,11 @@ export function createApp(opts = {}) {
           all("SELECT a.session_id sid FROM attendance a WHERE a.student_id=? AND a.status<>'取消' AND EXISTS(SELECT 1 FROM attendance t WHERE t.session_id=a.session_id AND t.student_id=? AND t.status<>'取消')", s.id, into.id)
             .forEach(r => recordAttendance(sessRow(r.sid), s.id, '取消', '後台', '系統（合併學生）', false));
           for (const t of ['bindings', 'enrollments', 'card_students']) { run(`UPDATE OR IGNORE ${t} SET student_id=? WHERE student_id=?`, into.id, s.id); run(`DELETE FROM ${t} WHERE student_id=?`, s.id); }
-          for (const t of ['topups', 'attendance', 'leaves', 'makeups', 'signups', 'videos']) run(`UPDATE ${t} SET student_id=? WHERE student_id=?`, into.id, s.id);
+          for (const t of ['topups', 'attendance', 'guests', 'leaves', 'makeups', 'signups', 'videos']) run(`UPDATE ${t} SET student_id=? WHERE student_id=?`, into.id, s.id);
           if (s.family && !into.family) run('UPDATE students SET family=? WHERE id=?', s.family, into.id);
           if (!into.phone && s.phone) run('UPDATE students SET phone=? WHERE id=?', s.phone, into.id);
           if (!into.birthday && s.birthday) run('UPDATE students SET birthday=? WHERE id=?', s.birthday, into.id);
-        } else for (const t of ['bindings', 'enrollments', 'card_students', 'leaves', 'makeups', 'signups', 'attendance']) run(`DELETE FROM ${t} WHERE student_id=?`, s.id);
+        } else for (const t of ['bindings', 'enrollments', 'card_students', 'leaves', 'makeups', 'signups', 'attendance', 'guests']) run(`DELETE FROM ${t} WHERE student_id=?`, s.id);
         run('DELETE FROM students WHERE id=?', s.id);
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }
@@ -1561,7 +1633,7 @@ export function createApp(opts = {}) {
       db.exec('BEGIN IMMEDIATE');
       try {
         for (const g of groups) for (const t of g.tables) { removed += get('SELECT COUNT(*) n FROM ' + t).n; db.exec('DELETE FROM ' + t); }
-        if (keys.includes('money') && !keys.includes('attend')) db.exec("UPDATE attendance SET deduct=0, card_id=''"); // 上課卡清掉後，保留下來的出席紀錄不再指向不存在的卡
+        if (keys.includes('money') && !keys.includes('attend')) db.exec("UPDATE attendance SET deduct=0, card_id=''; UPDATE guests SET deduct=0, card_id=''"); // 上課卡清掉後，保留下來的出席紀錄不再指向不存在的卡
         run("INSERT INTO meta VALUES('last_reset',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", now() + '｜' + (user.admin.name || user.name || '') + '｜' + groups.map(g => g.name).join('、'));
         db.exec('COMMIT');
       } catch (e) { db.exec('ROLLBACK'); throw e; }

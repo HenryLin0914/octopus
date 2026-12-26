@@ -211,6 +211,13 @@ const PAGES = {
   },
 
 
+  /** 帶朋友上課、扣在自己卡上的紀錄（上課卡與出席紀錄共用） */
+  guestCard(list){
+    return !list || !list.length ? '' : `<h2>朋友代扣</h2><div class="card">${list.map(g=>`
+        <div class="row"><div style="flex:1;min-width:0"><div class="t">${esc(g.course)}</div><div class="s">${dLabel(g.date)} ${esc(g.start)}｜帶朋友 ${esc(g.people)} 人${g.card?'<br>扣的是：'+esc(g.card):''}${g.note?'<br>備註：'+esc(g.note):''}</div></div><b style="flex:none;white-space:nowrap">扣 ${esc(g.deduct)} 堂</b></div>`).join('')}
+        <p class="hint" style="margin:8px 0 0">帶朋友來上課時，由教室從您的上課卡代扣的堂數。</p></div>`;
+  },
+
   async card(){
     const d = await api('card', { studentId: S.cur });
     curStu().remain = d.remain;
@@ -219,6 +226,7 @@ const PAGES = {
       <h2>上課卡</h2><div class="card">${d.cards.length ? d.cards.map(c=>`
         <div class="row"><div style="flex:1;min-width:0"><div class="t">${esc(c.plan)}</div><div class="s">適用：${esc(c.scope)}<br>購買 ${esc(c.buy)}${c.expire?'｜到期 '+esc(c.expire):''}${c.shared&&c.shared.length?'<br><span class="tag ok" style="font-size:12px">與 '+esc(c.shared.join('、'))+' 共用</span>':''}${c.shared&&c.shared.length&&c.usage.length?'<br>已使用：'+c.usage.map(u=>esc(u.name)+' '+u.n+' 堂').join('、'):''}</div></div>
         <div style="text-align:right;flex:none;white-space:nowrap;display:flex;flex-direction:column;align-items:flex-end;gap:6px"><span><b>${esc(c.remain)}</b> / ${esc(c.total)}</span>${tagOf(c.status)}</div></div>`).join('') : '<div class="empty">尚無上課卡</div>'}</div>
+      ${PAGES.guestCard(d.guests)}
       <h2>儲值紀錄</h2><div class="card">${d.topups.length ? d.topups.map(t=>`
         <div class="row"><div><div class="t">${esc(t.plan)}</div><div class="s">${esc(t.time)}</div></div><div>${esc(t.lessons)} 堂｜$${esc(t.amount)}</div></div>`).join('') : '<div class="empty">尚無紀錄</div>'}</div>`;
   },
@@ -228,7 +236,8 @@ const PAGES = {
     return `${chips()}
       <div class="card stats"><div><b>${d.count['出席']}</b>出席</div><div><b>${d.count['請假']}</b>請假</div><div><b>${d.count['缺席']}</b>缺席</div></div>
       <div class="card">${d.list.length ? d.list.map(r=>`
-        <div class="row"><div><div class="t">${esc(r.course)}</div><div class="s">${dLabel(r.date)} ${esc(r.start)}${Number(r.deduct)>0?'｜扣 '+esc(r.deduct)+' 堂':''}</div></div>${tagOf(r.status)}</div>`).join('') : '<div class="empty">尚無出席紀錄</div>'}</div>`;
+        <div class="row"><div><div class="t">${esc(r.course)}</div><div class="s">${dLabel(r.date)} ${esc(r.start)}${Number(r.deduct)>0?'｜扣 '+esc(r.deduct)+' 堂':''}</div></div>${tagOf(r.status)}</div>`).join('') : '<div class="empty">尚無出席紀錄</div>'}</div>
+      ${PAGES.guestCard(d.guests)}`;
   },
 
   async schedule(){

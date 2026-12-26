@@ -680,6 +680,49 @@ let bad = ''; try { pushes.forEach(p => p.body && p.body.messages && p.body.mess
   ok(again.data.moved === false && /沒有後台權限/.test((await app.api({ action: 'a.meta', token: again.data.token })).error), '舊憑證只能轉移一次，別人拿去用沒有效果');
   ok((await app.api({ action: 'login', idToken: 'x1', prev: 'garbage.token' })).ok, '亂給的舊憑證不影響登入');
 }
+{ // 朋友代扣：學員帶朋友來上課，扣學員自己的堂數（獨立的資料庫，不受前面流程影響）
+  const gid32 = t => 'U' + crypto.createHash('md5').update('g' + t).digest('hex'), sent = [], g = createApp({ dataDir: ':memory:', env, publicDir: './public', verifyIdToken: async t => ({ userId: gid32(t), name: t }),
+    lineFetch: async (url, init) => { sent.push(init.body && typeof init.body === 'string' ? JSON.parse(init.body) : null); return { ok: true, json: async () => ({}), text: async () => '' }; } });
+  const tk = {}, c = async (who, action, d = {}) => { tk[who] ||= (await g.api({ action: 'login', idToken: who })).data.token; const x = await g.api({ action, token: tk[who], ...d }); await g.flush(); return x; };
+  await c('boss', 'a.claim', { code: 'setup123' }); await c('tea', 'a.apply'); await c('boss', 'a.adminSave', { userId: gid32('tea'), name: '老師', role: 'teacher', active: true });
+  const c1 = (await c('boss', 'a.courseSave', { name: '街舞', weekdays: [1, 2, 3, 4, 5, 6, 0], start: '19:00', end: '20:00' })).data.id, c2 = (await c('boss', 'a.courseSave', { name: '芭蕾', weekdays: [1], start: '10:00', end: '11:00' })).data.id;
+  const st = (await c('boss', 'a.studentSave', { name: '小安', courses: [c1] })).data, s2 = (await c('boss', 'a.studentSave', { name: '小布' })).data; await c('ma', 'bind', { code: st.code });
+  await c('boss', 'a.topup', { studentId: st.id, planId: 'P02' });
+  const ses = g.all('SELECT * FROM sessions WHERE course_id=? ORDER BY date', c1), S = ses[1].id, remain = async () => (await c('ma', 'card', { studentId: st.id })).data.remain;
+  const n0 = sent.length; let x = await c('tea', 'a.guestSave', { sessionId: S, studentId: st.id, people: 2, note: '同學小美<b>' }); const gid = x.data && x.data.id;
+  ok(x.ok && x.data.deduct === 2 && await remain() === 8 && sent.length === n0, '朋友代扣：2 人扣 2 堂，沒勾通知就不推播');
+  x = (await c('ma', 'attendance', { studentId: st.id })).data;
+  ok(x.guests.length === 1 && x.guests[0].people === 2 && x.guests[0].note === '同學小美<b>' && x.list.length === 0 && x.count['出席'] === 0, '家長看得到代扣與備註，且不算學生本人出席');
+  ok((await c('ma', 'card', { studentId: st.id })).data.guests.length === 1 && (await c('ma', 'card', { studentId: s2.id })).ok === false, '上課卡頁也看得到；看不到別人的');
+  ok(!(await c('ma', 'a.guestSave', { sessionId: S, studentId: st.id })).ok && !(await c('ma', 'a.guestDelete', { id: gid })).ok, '家長不能自己代扣或取消');
+  await c('boss', 'a.mark', { sessionId: S, studentId: st.id, status: '出席' }); ok(await remain() === 7, '學生本人出席另外扣 1 堂');
+  await c('boss', 'a.mark', { sessionId: S, studentId: st.id, status: '取消' }); ok(await remain() === 8, '清除本人點名，不會動到朋友代扣');
+  ok((await c('boss', 'a.guestSave', { id: gid, note: '改備註' })).ok && await remain() === 8, '只改備註不動堂數');
+  const n1 = sent.length; x = await c('boss', 'a.guestSave', { id: gid, people: 3, notify: true });
+  ok(x.data.deduct === 3 && x.data.note === '改備註' && await remain() === 7 && sent.length === n1 + 1 && x.data.notified === 1, '改人數：退回重扣，勾選通知才推播給家長');
+  ok(/不夠|沒有一張卡/.test((await c('boss', 'a.guestSave', { id: gid, people: 11 })).error) && await remain() === 7, '堂數不夠：報錯且原本的代扣維持不變');
+  ok((await Promise.all([0, -1, 1.5, 21, 'x'].map(p => c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: p })))).every(k => !k.ok) && await remain() === 7, '人數不合理被拒');
+  ok(/沒有可用的堂數/.test((await c('boss', 'a.guestSave', { sessionId: S, studentId: s2.id })).error), '沒有堂數的學生不能代扣');
+  const card = g.all('SELECT * FROM cards')[0]; x = (await c('boss', 'a.cardLog', { id: card.id })).data;
+  ok(x.uses.length === 1 && x.uses[0].deduct === 3 && (await c('boss', 'a.cards')).data[0].usage[0].n === 3, '上課卡使用明細與已用堂數含朋友代扣');
+  x = (await c('boss', 'a.attendance', { month: ses[1].date.slice(0, 7), studentId: st.id })).data; ok(x.guests.length === 1 && x.total.total === 0 && (await c('boss', 'a.attendance', { month: ses[1].date.slice(0, 7), courseId: c2 })).data.guests.length === 0, '後台出席頁列出代扣，可依課程篩選，不影響出席率');
+  ok((await c('boss', 'a.student', { id: st.id })).data.guests.length === 1 && /改備註/.test((await c('boss', 'a.export', { table: 'guests' })).data.csv), '學生明細與匯出都有代扣');
+  ok(/不能刪除/.test((await c('boss', 'a.sessionDelete', { id: S })).error) && /不能刪除/.test((await c('boss', 'a.courseDelete', { id: c1 })).error), '有代扣的場次與課程不能直接刪除');
+  await c('boss', 'a.courseSave', { id: c1, name: '街舞', weekdays: [], start: '19:00', end: '20:00' }); ok(!!g.all('SELECT 1 FROM sessions WHERE id=?', S).length, '改課程時間不會刪掉有代扣的場次');
+  ok((await c('boss', 'a.guestDelete', { id: gid })).data.refunded === 3 && await remain() === 10 && !(await c('boss', 'a.guestDelete', { id: gid })).ok && await remain() === 10, '取消代扣退回堂數，不會重複退');
+  ok((await c('ma', 'card', { studentId: st.id })).data.guests.length === 0, '取消後家長端不再顯示');
+  // 用完的卡：取消後恢復；不適用的卡只有管理員能指定
+  x = await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id, people: 10 }); ok(x.data.remain === 0 && g.all('SELECT status FROM cards')[0].status === '用完', '剛好扣完');
+  await c('boss', 'a.sessionSave', { id: S, date: ses[1].date, start: '19:00', end: '20:00', status: '停課', force: true });
+  ok(await remain() === 10 && g.all('SELECT status FROM cards')[0].status === '啟用' && /停課/.test((await c('boss', 'a.guestSave', { sessionId: S, studentId: st.id })).error), '停課自動退回代扣，停課的課不能代扣');
+  const S2 = ses[2].id; await c('boss', 'a.cardSave', { id: card.id, remain: 10, courses: [c2], studentIds: [st.id] });
+  ok(!(await c('boss', 'a.guestSave', { sessionId: S2, studentId: st.id })).ok && !(await c('tea', 'a.guestSave', { sessionId: S2, studentId: st.id, cardId: card.id, anyCard: true })).ok, '卡片不適用這門課：不會自動扣，老師也不能硬扣');
+  x = await c('boss', 'a.guestSave', { sessionId: S2, studentId: st.id, cardId: card.id, anyCard: true }); ok(x.ok && g.all('SELECT remain FROM cards')[0].remain === 9, '管理員可指定其他卡代扣');
+  ok((await c('tea', 'a.guestSave', { id: x.data.id, people: 2 })).data.cardId === card.id && g.all('SELECT remain FROM cards')[0].remain === 8, '改人數時沿用原本那張卡');
+  ok(!(await c('boss', 'a.studentRemove', { id: st.id })).ok && (await c('boss', 'a.studentRemove', { id: st.id, mergeInto: s2.id })).ok && g.all("SELECT 1 FROM guests WHERE student_id=? AND status='有效'", s2.id).length === 1, '合併學生時代扣紀錄一起搬');
+  ok(g.all("SELECT summary FROM audit WHERE action IN ('a.guestSave','a.guestDelete')").some(k => /小安 2 人扣 2 堂.*→ 3 人扣 3 堂|2 人扣 2 堂.*→ 3 人扣 3 堂/.test(k.summary)), '操作紀錄寫出修改前後');
+  ok((await c('boss', 'a.resetData', { confirm: '清除', groups: ['money'] })).ok && g.all('SELECT 1 FROM guests WHERE deduct>0').length === 0 && (await c('boss', 'a.resetData', { confirm: '清除', groups: ['attend'] })).ok && g.all('SELECT 1 FROM guests').length === 0, '清除測試資料時一併處理');
+}
 { // 前端頁面的 JavaScript 語法檢查（避免把語法錯誤的頁面推上線）
   const fs2 = await import('node:fs');
   for (const f of ['public/admin.html', 'public/index.html']) { let bad = ''; for (const m of fs2.readFileSync(new URL('../' + f, import.meta.url), 'utf8').matchAll(/<script>([\s\S]*?)<\/script>/g)) { try { new Function(m[1]); } catch (e) { bad = e.message; } } ok(!bad, f + ' 語法正確' + (bad ? '：' + bad : '')); }

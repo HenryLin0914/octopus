@@ -194,6 +194,7 @@ td.n,th.n{text-align:right;font-variant-numeric:tabular-nums}
 .rr-a{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;background:var(--soft);border-radius:10px;padding:8px}
 @media (max-width:860px){.rr .mk3 button{padding:10px 11px}}
 @media (max-width:360px){.rr{grid-template-columns:minmax(0,1fr) auto}.rr .mk3{grid-column:1/2;justify-self:start}.rr-m{grid-column:1/-1}}
+.gbox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin-top:10px}.gb-h{display:flex;align-items:center;gap:8px}.gb-h .s{flex:1;min-width:0}.gb-h .btn{flex:none}
 .radd{display:flex;gap:8px;align-items:center;margin-top:10px}.radd select{flex:1;min-width:0}.radd .btn{flex:none}
 .abar{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:8px}.abar .btn{padding:10px 12px;text-align:left;white-space:normal;line-height:1.35}.abar .btn small{display:block;font-weight:400;font-size:12px;color:var(--sub);margin-top:2px}
 .notebox{display:block;width:100%;text-align:left;margin-top:10px;background:var(--soft);border:1px dashed var(--line);border-radius:10px;padding:9px 12px;font:inherit;color:inherit}
@@ -406,6 +407,7 @@ const PUSH_ADVICE = {
   '租借通知（租借人）': ['keep', '租借人需要知道預約是否確認，建議保留。'],
   '課程異動通知': ['keep', '停課、調課最需要即時通知，建議保留；不重要的老師備註可不勾「通知家長」。'],
   '補課通知': ['keep', '補課時間家長需要知道；也可以當面告知後不勾「通知家長」。'],
+  '朋友代扣通知': [9, '代扣時勾選「通知家長」才會發；不勾的話，家長在「上課卡」與「出席紀錄」頁仍看得到。'],
   '新影片通知': [9, '每次上傳時可不勾「通知家長」，家長在「影片」頁仍看得到。'],
   '推播測試': ['', '只有在「LINE 推播檢查」按測試時才會發。'] };
 /** 推播用量：LINE 本月額度＋本系統各類推播用了幾則，可直接開關 */
@@ -610,12 +612,14 @@ const PAGES = {
       <select id="acourse" style="width:auto;max-width:100%"><option value="">全部課程</option>${A.meta.courses.map(c => `<option value="${esc(c.id)}" ${T.course === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <select id="astu" style="width:auto;max-width:100%"><option value="">全部學生</option>${A.students.map(x => `<option value="${esc(x.id)}" ${T.student === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></div>`;
     const stats = `<div class="grid stats" style="margin-bottom:12px"><div class="card stat"><b style="color:var(--${col(t.rate) || 'ink'})">${pc(t.rate)}</b><span>出席率</span></div><div class="card stat"><b>${t.出席}</b><span>出席</span></div><div class="card stat"><b>${t.請假}</b><span>請假</span></div><div class="card stat"><b>${t.缺席}</b><span>缺席</span></div></div>`;
+    const gOf = id => (d.guests || []).filter(g => g.sid === id).reduce((n, g) => n + g.deduct, 0);
+    const guests = (d.guests || []).length ? `<div class="card" style="margin-top:12px"><h2>朋友代扣<span class="sp"></span><span class="s">共 ${d.guests.reduce((n, g) => n + g.people, 0)} 人次、扣 ${d.guests.reduce((n, g) => n + g.deduct, 0)} 堂</span></h2>${d.guests.map(g => `<button class="row arow" data-sess="${esc(g.sessionId)}"><span class="g"><span class="t" style="display:block">${esc(g.student || g.sid)}</span><span class="s">${dLabel(g.date)} ${esc(g.start)}｜${esc(g.course)}｜帶朋友 ${g.people} 人${g.note ? '<br>備註：' + esc(g.note) : ''}</span></span><span class="amt">扣 ${g.deduct} 堂</span></button>`).join('')}<p class="s" style="margin-bottom:0">朋友代扣不算學生本人的出席，不影響出席率。</p></div>` : '';
     const body = T.tab === 'stu'
-      ? `<div class="card">${d.students.length ? d.students.map(x => `<button class="row arow" data-astu="${esc(x.id)}"><span class="g"><span class="t" style="display:block">${esc(x.name)}</span><span class="s">出席 ${x.出席}｜請假 ${x.請假}｜缺席 ${x.缺席}｜扣 ${x.deduct} 堂</span></span><span class="bar"><i style="width:${x.rate || 0}%;background:var(--${col(x.rate) || 'ok'})"></i></span><span class="amt" style="width:44px;text-align:right">${pc(x.rate)}</span></button>`).join('') : '<div class="empty">這個月還沒有出席紀錄</div>'}
+      ? `<div class="card">${d.students.length ? d.students.map(x => `<button class="row arow" data-astu="${esc(x.id)}"><span class="g"><span class="t" style="display:block">${esc(x.name)}</span><span class="s">出席 ${x.出席}｜請假 ${x.請假}｜缺席 ${x.缺席}｜扣 ${x.deduct} 堂${gOf(x.id) ? '｜朋友代扣 ' + gOf(x.id) + ' 堂' : ''}</span></span><span class="bar"><i style="width:${x.rate || 0}%;background:var(--${col(x.rate) || 'ok'})"></i></span><span class="amt" style="width:44px;text-align:right">${pc(x.rate)}</span></button>`).join('') : '<div class="empty">這個月還沒有出席紀錄</div>'}
           ${d.students.length ? '<p class="s" style="margin-bottom:0">依出席率由低到高排列，點學生可看他這個月的每一筆紀錄。</p>' : ''}</div>`
       : `<div class="card">${d.rows.length ? d.rows.map(r => `<button class="row arow" data-sess="${esc(r.sessionId)}"><span class="g"><span class="t" style="display:block">${esc(r.student || r.sid)}</span><span class="s">${dLabel(r.date)} ${esc(r.start)}｜${esc(r.course)}${r.deduct ? '｜扣 ' + r.deduct + ' 堂' : ''}${r.method ? '｜' + esc(r.method) : ''}</span></span>${tag(r.status)}</button>`).join('') : '<div class="empty">這個月還沒有出席紀錄</div>'}
           ${d.truncated ? '<p class="s">只顯示最近 600 筆，請用上方篩選縮小範圍，或到「設定 → 匯出資料」下載完整紀錄。</p>' : ''}${d.rows.length ? '<p class="s" style="margin-bottom:0">點任一筆可開啟那堂課的點名單更正。</p>' : ''}</div>`;
-    return `<div class="head"><h1>出席</h1></div><div class="acts" style="margin-bottom:12px">${seg}</div>${filters}${stats}${body}
+    return `<div class="head"><h1>出席</h1></div><div class="acts" style="margin-bottom:12px">${seg}</div>${filters}${stats}${body}${guests}
       <p class="s">出席率＝出席 ÷（出席＋請假＋缺席）。缺席要在課後按「結算」才會記錄。</p>`;
   },
 
@@ -722,7 +726,7 @@ const PAGES = {
       ${A.meta.role === 'owner' ? `<div class="card"><h2>操作紀錄</h2><p class="s" style="margin-top:0">查看每個人在平台上做過什麼：點名扣堂、儲值、調整上課卡、刪除資料、設定變更等。扣錯堂或誤刪資料時可以回頭查。</p><a class="btn p" href="#audit" style="text-decoration:none;display:inline-block">查看操作紀錄</a></div>` : ''}
       ${A.meta.role === 'owner' ? `<div class="card"><h2>LINE 推播檢查</h2><div class="acts" style="margin-bottom:8px;align-items:center"><span data-pq></span><button class="btn sm" data-pqr>推播用量</button></div><p class="s" style="margin-top:0">家長或管理員收不到通知時用：檢查連到哪個官方帳號、本月額度、您和家長的帳號是否收得到，並發一則測試訊息到您的 LINE。</p><button class="btn p" data-pushcheck>開始檢查並發送測試訊息</button></div>` : ''}
       <div class="card"><h2>LINE 圖文選單與自動回覆</h2><p class="s" style="margin-top:0">聊天室下方的選單：可以有多頁（上一頁／下一頁）、自訂每一格按下去要開連結、開系統功能，或回覆文字、圖片、檔案。</p><a class="btn p" href="#menu" style="display:inline-block;text-decoration:none">管理圖文選單</a></div>
-      <div class="card"><h2>匯出資料（CSV，可用 Excel 開啟）</h2><div class="acts">${[['students', '學生'], ['attendance', '出席紀錄'], ['topups', '儲值紀錄'], ['cards', '上課卡'], ['sessions', '課表'], ['leaves', '請假']].map(x => `<button class="btn sm" data-export="${x[0]}">${x[1]}</button>`).join('')}</div>
+      <div class="card"><h2>匯出資料（CSV，可用 Excel 開啟）</h2><div class="acts">${[['students', '學生'], ['attendance', '出席紀錄'], ['guests', '朋友代扣'], ['topups', '儲值紀錄'], ['cards', '上課卡'], ['sessions', '課表'], ['leaves', '請假']].map(x => `<button class="btn sm" data-export="${x[0]}">${x[1]}</button>`).join('')}</div>
         <p class="s" style="margin-bottom:0">資料庫每天自動備份，保留最近 14 天。</p></div>
       ${A.meta.role === 'owner' ? `<div class="card"><h2>上線前清除測試資料</h2><p class="s">測試完要正式啟用時，把測試期間的儲值、上課卡、出席等紀錄清空。學生、家長綁定、課程與課表、方案、教室、影片、選單、設定都不會動。清除前會自動備份一份。</p><div class="acts"><button class="btn" style="color:var(--bad)" data-reset="1">清除測試資料…</button></div></div>` : ''}
     </div></div>`;
@@ -747,6 +751,40 @@ async function apiConflict(action, data) {
     return api(action, { ...data, force: true });
   }
 }
+/** 朋友代扣：學員帶朋友來上課，從學員自己的卡扣堂；g＝編輯既有的一筆 */
+async function guestDialog(sessionId, i, d, studentId, g, refresh) {
+  if (!A.students.length) A.students = await api('a.students');
+  const here = d.list.map(x => x.id), per = (d.rules || {}).deduct || 1;
+  const opts = [...d.list.map(x => [x.id, x.name]), ...A.students.filter(x => x.status !== '停用' && !here.includes(x.id)).map(x => [x.id, x.name + '（不在這堂名單）'])];
+  if (!g && !opts.length) return toast('還沒有學生');
+  const m = formDialog(g ? '編輯朋友代扣｜' + g.name : '朋友代扣｜' + i.course, [
+    ...(g ? [] : [{ k: 'studentId', label: '扣誰的堂數', type: 'select', opts: [['', '請選擇學生'], ...opts] }]),
+    { k: 'people', label: '帶了幾位朋友', type: 'number' },
+    { k: 'cardId', label: '扣哪一張卡', type: 'select', opts: [['', '請先選擇學生']] },
+    { k: 'note', label: '備註（家長看得到）', type: 'textarea', ph: '例如：帶同學小美來體驗' },
+    { k: 'notify', label: 'LINE 通知', type: 'select', opts: [['', '不通知（家長可在自己的頁面查看）'], ['1', '用 LINE 通知家長']] }],
+    { studentId, people: g ? g.people : 1, note: g ? g.note : '', notify: '' },
+    async o => {
+      if (!g && !o.studentId) throw new Error('請選擇要扣誰的堂數');
+      const any = !!($('[name="cardId"]', m).selectedOptions[0] || { dataset: {} }).dataset.any;
+      const r = await api('a.guestSave', { ...(g ? { id: g.id } : { sessionId, studentId: o.studentId }), people: Number(o.people), cardId: o.cardId, anyCard: any, note: o.note, notify: !!o.notify });
+      toast((g ? '已更新，' : '已代扣，') + '扣 ' + r.deduct + ' 堂，剩 ' + r.remain + ' 堂' + (r.notified ? '；已通知 ' + r.notified + ' 位家長' : '')); await refresh();
+    }, { saveText: g ? '儲存' : '確定代扣', extra: '<p class="s" data-gsum></p>',
+      del: g ? { text: '取消代扣', confirm: `取消這筆代扣？\n${g.name} 會退回 ${g.deduct} 堂。`, run: async () => { const r = await api('a.guestDelete', { id: g.id }); toast('已取消，退回 ' + r.refunded + ' 堂'); await refresh(); } } : null });
+  const sel = $('[name="cardId"]', m), ppl = $('[name="people"]', m), who = $('[name="studentId"]', m), sum = $('[data-gsum]', m); ppl.min = 1; ppl.max = 20;
+  const total = () => { const n = Math.floor(Number(ppl.value)) || 0; sum.textContent = `每人扣 ${per} 堂，共扣 ${n * per} 堂。學生本人的點名請另外按「出席」，這裡只扣朋友的部分。`; };
+  let seq = 0;
+  const cards = async sid => {
+    const my = ++seq; if (!sid) { sel.innerHTML = '<option value="">請先選擇學生</option>'; return; }
+    let r; try { r = await api('a.guestInfo', { sessionId, studentId: sid }); } catch (err) { return toast(err.message, true); }
+    if (my !== seq) return; // 很快換了另一位學生：丟掉較早的結果
+    const op = (k, any) => `<option value="${esc(k.id)}" ${any ? 'data-any="1"' : ''} ${g && k.id === g.cardId ? 'selected' : ''}>${esc(k.label)}｜剩 ${k.remain} 堂</option>`;
+    const known = g && [...r.cards, ...r.other].some(k => k.id === g.cardId);
+    sel.innerHTML = (g ? (known ? '' : `<option value="" selected>${esc(g.card || '原本的卡')}（目前）</option>`) : r.cards.length ? '<option value="">自動（依平常的扣卡順序）</option>' : `<option value="">${r.other.length ? '沒有適用這門課的卡，請選一張' : '沒有可用的堂數，請先儲值'}</option>`)
+      + (r.cards.length ? `<optgroup label="適用這門課">${r.cards.map(k => op(k)).join('')}</optgroup>` : '') + (r.other.length ? `<optgroup label="其他上課卡（不限這門課）">${r.other.map(k => op(k, true)).join('')}</optgroup>` : '');
+  };
+  ppl.addEventListener('input', total); if (who) who.addEventListener('change', () => cards(who.value)); total(); await cards(g ? g.studentId : studentId);
+}
 async function openSession(id) {
   const d = await api('a.roster', { sessionId: id }), i = d.info;
   const off = () => i.status === '停課';
@@ -764,18 +802,20 @@ async function openSession(id) {
         <div class="mk3">${[['出席', 'ok'], ['請假', 'w'], ['缺席', 'b']].map(b => `<button class="${x.status === b[0] ? b[1] : ''}" data-mk="${x.status === b[0] ? '取消' : b[0]}" data-id="${esc(x.id)}" aria-pressed="${x.status === b[0]}">${b[0]}</button>`).join('')}</div>
         <button class="rr-x ${opened ? 'on' : ''}" data-more="${esc(x.id)}" aria-label="更多操作">⋯</button>
         ${owner() && ((!x.status && !x.cards.length && (x.oc || []).length) || (need && !x.card && (x.cards.length || (x.oc || []).length))) ? `<div class="rr-pick"><select data-pick="${esc(x.id)}" aria-label="選擇要扣的上課卡"><option value="">${x.status ? '選一張卡補扣 ▾' : '選卡並記為出席 ▾'}</option>${x.cards.length ? `<optgroup label="適用這門課">${x.cards.map(k => `<option value="${esc(k.id)}">${esc(k.label)}｜剩 ${k.remain} 堂</option>`).join('')}</optgroup>` : ''}${(x.oc || []).length ? `<optgroup label="其他上課卡（不限這門課）">${x.oc.map(k => `<option value="${esc(k.id)}" data-any="1">${esc(k.label)}｜剩 ${k.remain} 堂</option>`).join('')}</optgroup>` : ''}</select></div>` : ''}
-        ${opened ? `<div class="rr-a">${x.status ? `<button class="btn sm" data-mk="取消" data-id="${esc(x.id)}">清除點名${x.deduct ? '（退回 ' + x.deduct + ' 堂）' : ''}</button>` : ''}
+        ${opened ? `<div class="rr-a"><button class="btn sm" data-guest="${esc(x.id)}">＋ 朋友代扣</button>${x.status ? `<button class="btn sm" data-mk="取消" data-id="${esc(x.id)}">清除點名${x.deduct ? '（退回 ' + x.deduct + ' 堂）' : ''}</button>` : ''}
           ${owner() && x.card && x.cards.some(k => k.id !== x.cardId) ? `<button class="btn sm" data-swap="${esc(x.id)}">換一張卡扣</button>` : ''}${owner() && need && !x.card && x.cards.length ? `<button class="btn sm p" data-swap="${esc(x.id)}">補扣堂</button>` : ''}
           ${x.status === '請假' ? `<button class="btn sm" data-mu="${esc(x.id)}" data-name="${esc(x.name)}">${x.makeupAt ? '改補課' : '排補課'}</button>` : ''}${x.makeup && !x.status ? `<button class="btn sm" data-unmu="${esc(x.id)}">取消補課</button>` : ''}
           ${!x.fixed && !x.makeup && owner() ? `<button class="btn sm" data-fix="${esc(x.id)}">加入固定名單</button>` : ''}
           ${!x.fixed && !x.makeup ? `<button class="btn sm" style="color:var(--bad)" data-rm="${esc(x.id)}">從這堂移除${x.deduct ? '（退回 ' + x.deduct + ' 堂）' : ''}</button>` : x.fixed && owner() ? `<button class="btn sm" style="color:var(--bad)" data-unfix="${esc(x.id)}" data-name="${esc(x.name)}">移出固定名單</button>` : ''}</div>` : ''}</div>`; }).join('') : '<div class="empty" style="padding:14px 0">這堂課還沒有學生。按下方「加入學生報到」，或到「管理名單」設定固定學生。</div>'}</div>
     <div class="radd"><button class="btn" data-a="many" style="flex:1">＋ 加入學生報到（可多選）</button>${owner() && d.list.length ? '<button class="btn" data-a="roster">管理名單</button>' : ''}</div>
-    <p class="s" style="margin:6px 0 0">按右邊的「⋯」可以清除點名、移除學生、排補課或換卡。</p>`}
+    <div class="gbox"><div class="gb-h"><b>朋友代扣</b><span class="s">${(d.guests || []).length ? `${d.guests.reduce((n, g) => n + g.people, 0)} 人，共扣 ${d.guests.reduce((n, g) => n + g.deduct, 0)} 堂` : '學員帶朋友來上課，扣學員自己的堂數'}</span><button class="btn sm" data-guest="">＋ 代扣</button></div>
+      ${(d.guests || []).map(g => `<div class="row"><div class="g"><div class="t">${esc(g.name)} <span class="tag info">帶朋友 ${g.people} 人</span></div><div class="s">已扣 ${g.deduct} 堂${g.card ? '｜' + esc(g.card) : ''}${g.note ? '<br>備註：' + esc(g.note) : ''}</div></div><button class="btn sm" data-gedit="${esc(g.id)}">編輯</button></div>`).join('')}</div>
+    <p class="s" style="margin:6px 0 0">按右邊的「⋯」可以代扣朋友、清除點名、移除學生、排補課或換卡。</p>`}
     <button class="notebox ${i.note ? '' : 'none'}" data-a="note"><span class="s">${off() ? '停課原因' : '老師備註'}（家長在課表看得到）</span><span class="nt">${i.note ? esc(i.note) : '＋ 寫給家長的提醒，例如要帶的東西、今天的進度'}</span></button>
     <div class="s" style="margin:14px 0 6px">課堂操作</div>
     <div class="abar">${owner() ? `<button class="btn" data-a="edit">調課／代課<small>這堂照上，只改日期、時間、老師或教室</small></button><button class="btn ${off() ? 'ok' : ''}" data-a="${off() ? 'resume' : 'stop'}" ${off() ? '' : 'style="color:var(--bad)"'}>${off() ? '恢復上課<small>取消停課，恢復成正常上課</small>' : '停課<small>這堂不上，但留在課表上顯示「停課」，之後可恢復</small>'}</button>` : ''}${off() ? '' : '<button class="btn" data-a="close">結算（未到記缺席）<small>下課後按：名單上沒報到也沒請假的人記為缺席</small></button>'}${owner() ? '<button class="btn" data-a="del" style="color:var(--bad)">刪除這堂<small>排錯了才用：從課表整堂移除，不留紀錄</small></button>' : ''}</div>`; };
   const m = dialog(i.course + (i.seq ? '' : ''), body(), { wide: true });
-  const refresh = async () => { const n = await api('a.roster', { sessionId: id }); d.list = n.list; Object.assign(i, n.info); $('.bd', m).innerHTML = body(); };
+  const refresh = async () => { const n = await api('a.roster', { sessionId: id }); d.list = n.list; d.guests = n.guests; Object.assign(i, n.info); $('.bd', m).innerHTML = body(); };
   m.addEventListener('change', async e => { // 臨時上課／卡片沒有涵蓋這門課：直接選一張卡扣
     const sel = e.target.closest('[data-pick]'); if (!sel || !sel.value) return;
     const x = d.list.find(k => k.id === sel.dataset.pick), any = !!sel.selectedOptions[0].dataset.any; sel.disabled = true;
@@ -789,6 +829,7 @@ async function openSession(id) {
     try {
       if (b.dataset.mk) { const r = await api('a.mark', { sessionId: id, studentId: b.dataset.id, status: b.dataset.mk }); const who = (d.list.find(k => k.id === b.dataset.id) || {}).name || ''; toast(b.dataset.mk === '取消' ? who + ' 已清除點名，堂數已退回' : who + ' ' + b.dataset.mk + (r.deduct ? '，扣 ' + r.deduct + ' 堂' : '，不扣堂') + (r.note ? '（' + r.note + '）' : '')); d.open = ''; await refresh(); }
       if (b.dataset.more) { d.open = d.open === b.dataset.more ? '' : b.dataset.more; $('.bd', m).innerHTML = body(); return; }
+      if (b.dataset.guest !== undefined || b.dataset.gedit) { guestDialog(id, i, d, b.dataset.guest || '', (d.guests || []).find(g => g.id === b.dataset.gedit), refresh); return; }
       if (b.dataset.rm) { const x = d.list.find(k => k.id === b.dataset.rm); await api('a.mark', { sessionId: id, studentId: x.id, status: '取消', remove: true }); d.open = ''; toast('已從這堂移除 ' + x.name + (x.deduct ? '，退回 ' + x.deduct + ' 堂' : '')); await refresh(); return; }
       if (b.dataset.unfix) { if (!confirm('把 ' + b.dataset.name + ' 移出「' + i.course + '」的固定名單？\n之後每一堂都不會再出現他；已經點過的紀錄不會刪除。')) return; const cur = (await api('a.courseStudents', { courseId: i.courseId })).ids; await api('a.courseStudents', { courseId: i.courseId, studentIds: cur.filter(k => k !== b.dataset.unfix) }); d.open = ''; toast('已移出固定名單'); await refresh(); return; }
       if (b.dataset.swap) { const x = d.list.find(k => k.id === b.dataset.swap);
@@ -1024,7 +1065,8 @@ async function openStudent(id) {
     ${d.family.length ? `<div class="fbox"><div class="s">👪 同一家庭｜家長輸入任一位的綁定碼，會一起綁定</div>${d.famGap ? `<div class="row" style="align-items:center"><div class="g s" style="color:#8a5300">有家人沒有可用的堂數。要共用哪一張卡，在下方那張卡的「誰可以用」點家人的名字即可。</div></div>` : ''}${d.family.map(f => `<div class="row"><div class="g"><span class="t">${esc(f.name)}</span> <span class="s">${esc(f.id)}｜${f.bound ? '已綁 ' + f.bound : '未綁定'}</span></div><span class="tag ${f.remain <= 0 ? 'bad' : 'ok'}">剩 ${f.remain}</span><button class="btn sm" data-sib="${esc(f.id)}">查看</button></div>`).join('')}</div>` : ''}
     <h4 style="margin:16px 0 4px">上課卡</h4>${d.cards.length ? d.cards.map(c => `<div class="row"><div class="g"><div class="t">${esc(c.plan_name)} ${tag(c.status)}</div><div class="s">購買 ${esc(c.bought)}${c.expire ? '｜到期 ' + esc(c.expire) : ''}</div><div class="s">適用：${esc(c.scope)}</div>${c.students.length > 1 ? `<div class="s"><span class="tag info">共用</span> ${esc(c.students.map(x => x.name).join('、'))}${c.usage.length ? '｜已用：' + c.usage.map(u => esc(u.name) + ' ' + u.n).join('、') : ''}</div>` : ''}${d.family.length && c.status === '啟用' ? `<div class="who"><span class="s">誰可以用：</span>${[{ id, name: s.name }, ...d.family].map(f => { const on = c.students.some(x => x.id === f.id); return `<button class="chip ${on ? 'on' : ''}" data-share="${esc(c.id)}" data-sid="${esc(f.id)}" data-on="${on ? '' : '1'}" aria-pressed="${on}">${on ? '✓ ' : '＋ '}${esc(f.name)}</button>`; }).join('')}</div>` : ''}</div><b>${c.remain}／${c.total}</b><button class="btn sm" data-card="${esc(c.id)}">調整</button></div>`).join('') : '<div class="s">尚無上課卡</div>'}
     <h4 style="margin:16px 0 4px">已綁定的家長</h4>${d.parents.length ? d.parents.map(p => `<div class="row">${pAv(p.pic, p.name, 36)}<div class="g"><div class="t">${esc(p.name || '（未命名）')} <span class="s">${esc(p.relation || '')}</span></div><div class="s">${esc((p.at || '').slice(0, 10))}${p.kids.length ? '｜也綁定了 ' + esc(p.kids.join('、')) : ''}</div></div><button class="btn sm ghost" style="color:var(--bad)" data-unbind="${esc(p.userId)}">解除</button></div>`).join('') : '<div class="s">尚未有家長綁定</div>'}
-    <h4 style="margin:16px 0 4px">最近出席</h4>${d.attendance.length ? d.attendance.slice(0, 10).map(a => `<div class="row"><div class="g"><span class="t">${esc(a.course)}</span> <span class="s">${dLabel(a.date)} ${esc(a.start)}${a.deduct ? '｜扣 ' + a.deduct + ' 堂' : ''}</span></div>${tag(a.status)}</div>`).join('') : '<div class="s">尚無紀錄</div>'}`;
+    <h4 style="margin:16px 0 4px">最近出席</h4>${d.attendance.length ? d.attendance.slice(0, 10).map(a => `<div class="row"><div class="g"><span class="t">${esc(a.course)}</span> <span class="s">${dLabel(a.date)} ${esc(a.start)}${a.deduct ? '｜扣 ' + a.deduct + ' 堂' : ''}</span></div>${tag(a.status)}</div>`).join('') : '<div class="s">尚無紀錄</div>'}
+    ${(d.guests || []).length ? `<h4 style="margin:16px 0 4px">朋友代扣</h4>${d.guests.slice(0, 10).map(g => `<div class="row"><div class="g"><span class="t">${esc(g.course)}</span> <span class="s">${dLabel(g.date)} ${esc(g.start)}｜帶朋友 ${g.people} 人${g.note ? '<br>備註：' + esc(g.note) : ''}</span></div><b>扣 ${g.deduct} 堂</b></div>`).join('')}` : ''}`;
   const m = dialog(s.name, html(), { wide: true });
   m.addEventListener('click', async e => {
     const b = e.target.closest('button'); if (!b) return;
